@@ -1763,6 +1763,12 @@ public class DatabaseMigrationHelper {
             database.executeFast("PRAGMA user_version = 187").stepThis().dispose();
             version = 187;
         }
+        // Upstream 181 -> 182 is appended above the released Foldogram floor.
+        if (version == 187) {
+            database.executeFast("CREATE TABLE IF NOT EXISTS onchain_offer_intents(slug TEXT, amount INTEGER, duration INTEGER, random_id INTEGER, used_at INTEGER, PRIMARY KEY(slug, amount, duration));").stepThis().dispose();
+            database.executeFast("PRAGMA user_version = 188").stepThis().dispose();
+            version = 188;
+        }
 
         return version;
     }
