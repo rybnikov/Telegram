@@ -81,6 +81,25 @@ public final class MergeRegressionCanaryTest {
     }
 
     @Test
+    public void pendingLocalPosterSurvivesBothChatCellCleanupPaths() throws Exception {
+        String cell = readRepoFile("TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java");
+        String bind = methodBody(cell, "private void setMessageContent(");
+        assertContains("ext-preview must start the poster request", bind,
+                "waitingForLocalPreviewPoster = !ExternalPreviewCellBinder.loadLocalPoster(");
+
+        // The text-only link layout and the final hidden-photo cleanup both clear this receiver.
+        // An unconditional clear in either path cancels a cold load before the ready callback.
+        Pattern guardedClear = Pattern.compile("if\\s*\\(\\s*!waitingForLocalPreviewPoster\\s*\\)\\s*\\{\\s*"
+                + "photoImage\\.setImageBitmap\\(\\(Drawable\\)\\s*null\\);");
+        Matcher clear = guardedClear.matcher(bind);
+        assertTrue("ext-preview link layout must preserve the pending poster", clear.find());
+        assertTrue("ext-preview final cleanup must preserve the pending poster", clear.find());
+        String callback = methodBody(cell, "public void didSetImage(");
+        assertContains("ext-preview must reveal a decoded poster", callback,
+                "showLocalPreviewPosterWhenReady(imageReceiver)");
+    }
+
+    @Test
     public void launchActivityConfigurationChangesStayMeasureDriven() throws Exception {
         String launchActivity = readRepoFile("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java");
         String body = methodBody(launchActivity, "public void onConfigurationChanged(Configuration newConfig)");

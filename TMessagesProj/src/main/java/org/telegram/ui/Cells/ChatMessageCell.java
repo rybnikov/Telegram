@@ -10278,7 +10278,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 }
             }
             if (!drawPhotoImage) {
-                photoImage.setImageBitmap((Drawable) null);
+                // FOLDOGRAM-EXT-PREVIEW: the hidden receiver still needs to finish loading the local poster.
+                if (!waitingForLocalPreviewPoster) {
+                    photoImage.setImageBitmap((Drawable) null);
+                }
                 clearBlurredImage(blurredPhotoImage);
             }
             if (documentAttachType == DOCUMENT_ATTACH_TYPE_MUSIC) {
