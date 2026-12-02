@@ -45,7 +45,7 @@ import org.json.JSONObject;
 import org.telegram.DispatchQueuePriority;
 import org.telegram.messenger.secretmedia.EncryptedFileInputStream;
 import org.telegram.messenger.utils.BitmapsCache;
-import org.telegram.messenger.wallpaper.WallpaperGiftBitmapDrawable;
+import org.telegram.utils.wallpaper.WallpaperGiftBitmapDrawable;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
@@ -2046,6 +2046,16 @@ public class ImageLoader {
                         decrementUseCount(decrementKey);
                     }
                 });
+            } else if (imageLocation != null && imageLocation.path != null
+                    && (imageLocation.path.startsWith("http://") || imageLocation.path.startsWith("https://"))) {
+                // Capture request identity before clearing the queue. A reused cell must not receive the old failure.
+                for (int a = 0; a < imageReceiverArray.size(); a++) {
+                    final ImageReceiver receiver = imageReceiverArray.get(a);
+                    final String requestKey = keys.get(a);
+                    final int requestType = types.get(a);
+                    final int requestGuid = imageReceiverGuidsArray.get(a);
+                    AndroidUtilities.runOnUIThread(() -> receiver.notifyImageLoadFailed(requestKey, requestType, requestGuid));
+                }
             }
             for (int a = 0; a < imageReceiverArray.size(); a++) {
                 ImageReceiver imageReceiver = imageReceiverArray.get(a);

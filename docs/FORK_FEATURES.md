@@ -24,7 +24,12 @@ behavioral resolver/mapper tests prove the hot path.
 Invariant: External previews keep rendering and opening with Foldogram behavior.
 External videos render as poster plus play without a fake Telegram document chip,
 clicks route through `PreviewClickDispatcher`, cached previews survive restart,
-and preview storage remains available through `MessagesStorage`.
+and preview storage remains available through `MessagesStorage`. Foldogram-built
+link cards keep their text and open action while the poster loads or fails. The
+card only reserves image space after its own poster is decoded, including after
+the view is reused or reattached. Both the text-only link layout and the final
+hidden-photo cleanup keep the pending poster request alive so its completion
+can expand the visible row. Expired poster URLs trigger a metadata refresh.
 
 Conflict policy: When upstream changes `ChatMessageCell`, `MessagesStorage`, or
 browser preview code, first check whether upstream now implements the same

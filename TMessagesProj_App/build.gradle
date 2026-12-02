@@ -41,7 +41,7 @@ dependencies {
 }
 
 android {
-    compileSdkVersion 36
+    compileSdk 36
     buildToolsVersion '36.0.0'
 
     defaultConfig.applicationId = APP_PACKAGE
@@ -50,15 +50,13 @@ android {
     ]
 
 
-    lintOptions {
-        disable 'MissingTranslation'
-        disable 'ExtraTranslation'
-        disable 'BlockedPrivateApi'
+    lint {
+        disable += ['MissingTranslation', 'ExtraTranslation', 'BlockedPrivateApi']
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
 
         coreLibraryDesugaringEnabled true
     }
@@ -84,7 +82,7 @@ android {
         }
     }
 
-    packagingOptions {
+    packaging {
         jniLibs {
             useLegacyPackaging = true
         }
@@ -139,15 +137,12 @@ android {
         manifest.srcFile '../TMessagesProj/config/release/AndroidManifest.xml'
     }
 
-    flavorDimensions "minApi"
+    flavorDimensions = ["minApi"]
 
     productFlavors {
         bundleAfat {
             ndk {
                 abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
-            }
-            ext {
-                abiVersionCode = 1
             }
             buildConfigField "boolean", "BUNDLE", "true"
         }
@@ -167,33 +162,16 @@ android {
             sourceSets.standalone {
                 manifest.srcFile '../TMessagesProj/config/release/AndroidManifest_standalone.xml'
             }
-            ext {
-                abiVersionCode = 9
-            }
             buildConfigField "boolean", "BUNDLE", "false"
         }
     }
 
     defaultConfig.versionCode = Integer.parseInt(RESOLVED_APP_VERSION_CODE)
 
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            outputFileName = "app.apk"
-            output.versionCodeOverride = defaultConfig.versionCode * 10 + variant.productFlavors.get(0).abiVersionCode
-        }
-    }
-
-    variantFilter { variant ->
-        def names = variant.flavors*.name
-        if (variant.buildType.name != "release" && !names.contains("afat")) {
-            setIgnore(true)
-        }
-    }
-
     defaultConfig {
         // FOLDOGRAM: Play automatic protection requires minSdk 24.
-        minSdkVersion 24
-        targetSdkVersion 36
+        minSdk 24
+        targetSdk 36
         versionName RESOLVED_APP_VERSION_NAME
         ndkVersion "27.2.12479018"
 
@@ -215,27 +193,24 @@ android {
     }
     namespace 'org.telegram.messenger.regular'
 
-    lintOptions {
-        checkReleaseBuilds false
+    lint {
+        checkReleaseBuilds = false
     }
 }
 
-tasks.register("printAfatReleaseMetadata") {
-    doLast {
-        def variant = android.applicationVariants.find { it.name == "afatRelease" }
-        if (variant == null) {
-            throw new GradleException("afatRelease variant not found")
+androidComponents.onVariants(androidComponents.selector().withName("afatRelease"), { variant ->
+    def output = variant.outputs.first()
+    def releaseVersionName = output.versionName
+    def playVersionCode = output.versionCode
+    def baseVersionCode = Integer.parseInt(RESOLVED_APP_VERSION_CODE)
+    tasks.register("printAfatReleaseMetadata") {
+        doLast {
+            println "RELEASE_VERSION_NAME=${releaseVersionName.get()}"
+            println "RELEASE_VERSION_CODE=${baseVersionCode}"
+            println "PLAY_RELEASE_VERSION_CODE=${playVersionCode.get()}"
         }
-
-        def output = variant.outputs.first()
-        def baseVersionCode = variant.mergedFlavor.versionCode
-        def playVersionCode = output.versionCodeOverride ?: baseVersionCode
-
-        println "RELEASE_VERSION_NAME=${variant.versionName}"
-        println "RELEASE_VERSION_CODE=${baseVersionCode}"
-        println "PLAY_RELEASE_VERSION_CODE=${playVersionCode}"
     }
-}
+} as org.gradle.api.Action)
 
 // --- Generate google-services.json ---
 task generateGoogleServices {
@@ -354,4 +329,10 @@ afterEvaluate {
         dependsOn generateGoogleServices
     }
 }
+
+// Version code digit by flavor and the variant filter are in TelegramBuildAppPlugin.
+telegramApp {
+    apkName = "app.apk"
+}
+
 apply plugin: 'com.google.gms.google-services'

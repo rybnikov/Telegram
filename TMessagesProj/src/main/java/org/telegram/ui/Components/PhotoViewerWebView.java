@@ -6,14 +6,12 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
-import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -813,7 +811,7 @@ public class PhotoViewerWebView extends FrameLayout {
     }
 
     public boolean isInAppOnly() {
-        return isYouTube && "inapp".equals(MessagesController.getInstance(currentAccount).youtubePipType);
+        return isYouTube && "inapp".equals(MessagesController.getInstance(currentAccount).config.youtubePipType.get());
     }
 
     public boolean openInPip() {
@@ -985,18 +983,9 @@ public class PhotoViewerWebView extends FrameLayout {
         }
         webView.setVisibility(View.VISIBLE);
         webView.setKeepScreenOn(true);
-        if (currentYoutubeId != null && "disabled".equals(MessagesController.getInstance(currentAccount).youtubePipType)) {
+        if (currentYoutubeId != null && "disabled".equals(MessagesController.getInstance(currentAccount).config.youtubePipType.get())) {
             pipItem.setVisibility(View.GONE);
         }
-    }
-
-    public boolean checkInlinePermissions() {
-        if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(getContext())) {
-            return true;
-        } else {
-            AlertsCreator.createDrawOverlayPermissionDialog((Activity) getContext(), null);
-        }
-        return false;
     }
 
     public void exitFromPip() {

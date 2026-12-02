@@ -2,10 +2,12 @@ package org.telegram.messenger.browser.external;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
@@ -28,11 +30,13 @@ public final class PreviewRepository {
     private static final int MAX_CACHE_SIZE = 64;
     private static final int MAX_CONCURRENT_RESOLVES = 3;
     private static final int MAX_PLATFORM_LINK_SCAN = 4;
+    private static final long POSTER_RETRY_INTERVAL_MS = 5 * 60 * 1000L;
     // Increment whenever external preview extraction or persisted preview format changes.
     public static final int EXTERNAL_PREVIEW_FORMAT_VERSION = 3;
 
     private static final Object lock = new Object();
     private static final LinkedHashMap<String, CachedPreview> cache = new LinkedHashMap<>(MAX_CACHE_SIZE + 1, 1.0f, true);
+    private static final LinkedHashMap<String, FailedPoster> failedPosters = new LinkedHashMap<>();
     private static final HashMap<String, ArrayList<PendingMessage>> pendingMessages = new HashMap<>();
     private static final HashSet<String> persistentLookups = new HashSet<>();
     private static final HashSet<Long> warmAttempted = new HashSet<>();
@@ -49,6 +53,7 @@ public final class PreviewRepository {
         synchronized (lock) {
             resetGeneration++;
             cache.clear();
+            failedPosters.clear();
             pendingMessages.clear();
             persistentLookups.clear();
             warmAttempted.clear();
@@ -111,6 +116,67 @@ public final class PreviewRepository {
 
     public static void requestPreviewIfNeeded(MessageObject messageObject) {
         requestPreviewIfNeeded(messageObject, ResolvePriority.BATCH_LOW);
+    }
+
+    static void refreshFailedPoster(MessageObject message, String posterUrl) {
+        if (!org.telegram.messenger.SharedConfig.extendedPreviews || message == null || message.messageOwner == null
+                || message.isRestrictedMessage || message.linksHidden || !ApplicationLoader.isNetworkOnline()) {
+            return;
+        }
+        ParsedLink link = findPlatformLink(message.messageOwner);
+        if (link == null) {
+            return;
+        }
+        TLRPC.MessageMedia media = MessageObject.getMedia(message.messageOwner);
+        TLRPC.WebPage webPage = media != null ? media.webpage : null;
+        if (!ExternalPreviewCellBinder.isFoldogramWebPage(webPage)
+                || !TextUtils.equals(posterUrl, getLocalPosterUrl(webPage))) {
+            return;
+        }
+        synchronized (lock) {
+            CachedPreview cached = cache.get(link.canonicalUrl);
+            if (cached != null && !TextUtils.equals(posterUrl, getLocalPosterUrl(cached.webPage))) {
+                return; // A refreshed preview already superseded the failing request.
+            }
+            if (getRecentFailedPosterLocked(link.canonicalUrl) != null) {
+                return;
+            }
+            failedPosters.put(link.canonicalUrl, new FailedPoster(posterUrl));
+            while (failedPosters.size() > MAX_CACHE_SIZE) {
+                failedPosters.remove(failedPosters.keySet().iterator().next());
+            }
+            cache.remove(link.canonicalUrl);
+        }
+        requestPreviewIfNeeded(message, ResolvePriority.VISIBLE_NOW);
+    }
+
+    private static String getLocalPosterUrl(TLRPC.WebPage webPage) {
+        return ExternalPreviewCellBinder.getLocalPosterUrl(webPage, ExternalMediaPreviewStore.getVideoPreview(webPage.id));
+    }
+
+    private static FailedPoster getRecentFailedPosterLocked(String canonicalUrl) {
+        FailedPoster failure = failedPosters.get(canonicalUrl);
+        if (failure != null && SystemClock.elapsedRealtime() - failure.time >= POSTER_RETRY_INTERVAL_MS) {
+            failedPosters.remove(canonicalUrl);
+            return null;
+        }
+        return failure;
+    }
+
+    private static boolean isRecentlyFailedPoster(String canonicalUrl, String url) {
+        synchronized (lock) {
+            FailedPoster failure = getRecentFailedPosterLocked(canonicalUrl);
+            return failure != null && TextUtils.equals(failure.url, url);
+        }
+    }
+
+    private static final class FailedPoster {
+        final String url;
+        final long time = SystemClock.elapsedRealtime();
+
+        FailedPoster(String url) {
+            this.url = url;
+        }
     }
 
     private static void requestPreviewIfNeeded(MessageObject messageObject, ResolvePriority priority) {
@@ -395,6 +461,12 @@ public final class PreviewRepository {
         if (resolver != null && resolver.overridesServerPreview() && webPage.id == stableId && !PreviewMapper.hasRenderableExternalPreview(webPage)) {
             return false;
         }
+        if (webPage.id == stableId && ExternalPreviewCellBinder.isFoldogramWebPage(webPage)) {
+            String posterUrl = getLocalPosterUrl(webPage);
+            if (TextUtils.isEmpty(posterUrl) || isRecentlyFailedPoster(link.canonicalUrl, posterUrl)) {
+                return false;
+            }
+        }
         return webPage.id == stableId;
     }
 
@@ -577,6 +649,10 @@ public final class PreviewRepository {
     }
 
     private static CachedPreview hydrateCachedPreview(MessagesStorage.ExternalPreviewRecord preview) {
+        String posterUrl = !TextUtils.isEmpty(preview.posterUrl) ? preview.posterUrl : preview.mediaUrl;
+        if (isRecentlyFailedPoster(preview.canonicalUrl, posterUrl)) {
+            return null;
+        }
         PreviewMapper.HydratedPreview hydrated = PreviewMapper.hydrateCachedPreview(preview);
         if (hydrated == null) {
             return null;
