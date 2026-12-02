@@ -29,6 +29,18 @@ public final class ExternalPreviewExpiryTest {
     }
 
     @Test
+    public void tiktokPosterExpiresUsingUnixTimeInSeconds() {
+        long expiresAt = 1_800_000_000L;
+        String suffix = "/cover.jpeg?x-expires=" + expiresAt;
+        assertFalse(ExternalPreviewExpiry.isExpired("https://p16-sign.tiktokcdn.com" + suffix, expiresAt - 1));
+        assertTrue(ExternalPreviewExpiry.isExpired("https://p16-sign.tiktokcdn.com" + suffix, expiresAt));
+        assertTrue(ExternalPreviewExpiry.isExpired("https://p16-sign.tiktokcdn-us.com" + suffix, expiresAt));
+        assertTrue(ExternalPreviewExpiry.isExpired("https://p16-sign.tiktokcdn-eu.com" + suffix, expiresAt));
+        assertFalse(ExternalPreviewExpiry.isExpired("https://tiktokcdn.com.example" + suffix, expiresAt));
+        assertFalse(ExternalPreviewExpiry.isExpired("https://p16-sign.tiktokcdn.com/cover.jpeg?x-expires=AF", expiresAt));
+    }
+
+    @Test
     public void unrelatedOrUnknownExpiryFormatsRemainUsable() {
         String[] urls = {
             null, "", "https://cdn.example/p.jpg?oe=1",

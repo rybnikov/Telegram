@@ -3,9 +3,12 @@ package org.telegram.messenger.browser.external;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 
 import org.junit.After;
@@ -14,6 +17,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.browser.youtube.YouTubeMediaResolver;
 import org.telegram.tgnet.TLRPC;
 
@@ -108,6 +113,61 @@ public final class ExternalPreviewCellBinderTest {
 
         assertEquals("https://poster.example/p.jpg", webPage.embed_url);
         assertEquals("photo", webPage.type);
+    }
+
+    @Test
+    public void localImageVideoAndMetadataOnlyPreviewUseTheirPoster() {
+        String url = "https://www.tiktok.com/@a/video/1";
+        String poster = "https://poster.example/p.jpg";
+        ExternalMediaResolver resolver = ResolverRegistry.findResolver(Uri.parse(url));
+        ParsedLink link = resolver.parseLink(Uri.parse(url));
+        ResolvedMedia[] previews = {
+            new ResolvedMedia.Image(poster, "title", "text", 720, 1280),
+            new ResolvedMedia.Video(url, poster, "title", "text", 720, 1280),
+            new ResolvedMedia.Preview(url, poster, "title", "text", 720, 1280)
+        };
+        for (ResolvedMedia preview : previews) {
+            ExternalMediaPreviewStore.clearDebugState();
+            TLRPC.WebPage page = PreviewMapper.buildWebPage(link, resolver, preview);
+            assertTrue(ExternalPreviewCellBinder.isFoldogramWebPage(page));
+            assertEquals(poster, ExternalPreviewCellBinder.getLocalPosterUrl(
+                    page, ExternalMediaPreviewStore.getVideoPreview(page.id)));
+        }
+        assertNull(ExternalPreviewCellBinder.getLocalPosterUrl(buildForkYouTubeWebPage(), null));
+    }
+
+    @Test
+    public void localPosterRequiresDecodedBitmapFromTheCurrentRequest() {
+        String url = "https://poster.example/new.jpg";
+        PosterReceiver receiver = new PosterReceiver();
+        assertFalse(ExternalPreviewCellBinder.loadLocalPoster(receiver, url));
+        assertTrue(ExternalPreviewCellBinder.isLocalPosterRequest(receiver, url));
+        receiver.bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+        assertFalse(ExternalPreviewCellBinder.isLocalPosterReady(receiver, "https://poster.example/old.jpg"));
+        assertTrue(ExternalPreviewCellBinder.isLocalPosterReady(receiver, url));
+        receiver.bitmap.recycle();
+        assertFalse(ExternalPreviewCellBinder.isLocalPosterReady(receiver, url));
+    }
+
+    private static final class PosterReceiver extends ImageReceiver {
+        private ImageLocation location;
+        private Bitmap bitmap;
+
+        @Override public void setImage(String path, String filter, Drawable thumb, String ext, long size) {
+            location = ImageLocation.getForPath(path);
+        }
+
+        @Override public ImageLocation getImageLocation() {
+            return location;
+        }
+
+        @Override public boolean hasImageLoaded() {
+            return bitmap != null;
+        }
+
+        @Override public Bitmap getBitmap() {
+            return bitmap;
+        }
     }
 
     private static TLRPC.WebPage buildForkYouTubeWebPage() {

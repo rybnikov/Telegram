@@ -1,5 +1,6 @@
 package org.telegram.messenger.browser.external;
 
+import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
@@ -16,6 +17,9 @@ import org.telegram.ui.Components.WebPlayerView;
 import org.telegram.tgnet.TLRPC;
 
 public final class ExternalPreviewCellBinder {
+
+    // Use the same key before and after the image expands the message row.
+    private static final String LOCAL_POSTER_FILTER = "400_700_firstframe";
 
     private ExternalPreviewCellBinder() {
     }
@@ -82,10 +86,42 @@ public final class ExternalPreviewCellBinder {
     }
 
     // Fork webpages carry PreviewMapper's id derived from their canonical URL; server ids never match.
-    static boolean isFoldogramWebPage(TLRPC.WebPage webPage) {
+    public static boolean isFoldogramWebPage(TLRPC.WebPage webPage) {
         return webPage instanceof TLRPC.TL_webPage
                 && !TextUtils.isEmpty(webPage.url)
                 && webPage.id == PreviewMapper.computeStableId(webPage.url);
+    }
+
+    public static String getLocalPosterUrl(TLRPC.WebPage webPage, ExternalMediaPreviewStore.VideoPreview video) {
+        if (video != null) {
+            return video.posterUrl;
+        }
+        if (webPage == null) {
+            return null;
+        }
+        // A local YouTube video's embed_url is the player, not the poster.
+        if ("video".equals(webPage.type) && "youtube".equalsIgnoreCase(webPage.site_name)) {
+            return null;
+        }
+        return webPage.embed_url;
+    }
+
+    public static boolean loadLocalPoster(ImageReceiver receiver, String url) {
+        receiver.setImage(url, LOCAL_POSTER_FILTER, null, null, 0);
+        return isLocalPosterReady(receiver, url);
+    }
+
+    public static boolean isLocalPosterReady(ImageReceiver receiver, String url) {
+        if (!isLocalPosterRequest(receiver, url) || !receiver.hasImageLoaded()) {
+            return false;
+        }
+        Bitmap bitmap = receiver.getBitmap();
+        return bitmap != null && !bitmap.isRecycled();
+    }
+
+    public static boolean isLocalPosterRequest(ImageReceiver receiver, String url) {
+        ImageLocation location = receiver.getImageLocation();
+        return url != null && location != null && url.equals(location.path);
     }
 
     public static String getPosterFilter(TLRPC.PhotoSize currentPhotoObject, String currentPhotoFilter, String currentPhotoFilterThumb) {

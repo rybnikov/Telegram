@@ -98,6 +98,9 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
     public interface ImageReceiverDelegate {
         void didSetImage(ImageReceiver imageReceiver, boolean set, boolean thumb, boolean memCache);
 
+        default void onImageLoadFailed(ImageReceiver imageReceiver) {
+        }
+
         default void onAnimationReady(ImageReceiver imageReceiver) {
         }
 
@@ -2836,6 +2839,13 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
 
     public int getParam() {
         return param;
+    }
+
+    void notifyImageLoadFailed(String key, int type, int guid) {
+        if (delegate != null && type == TYPE_IMAGE && currentGuid == guid
+                && key != null && key.equals(currentImageKey) && currentImageDrawable == null) {
+            delegate.onImageLoadFailed(this);
+        }
     }
 
     protected boolean setImageBitmapByKey(Drawable drawable, String key, int type, boolean memCache, int guid) {

@@ -150,6 +150,7 @@ import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.browser.external.ExternalLinkRouter;
 import org.telegram.messenger.browser.external.ExternalMediaPreviewStore;
 import org.telegram.messenger.browser.external.ExternalPreviewCellBinder;
+import org.telegram.messenger.browser.external.ExternalPreviewExpiry;
 import org.telegram.messenger.browser.external.ExternalPreviewManager;
 import org.telegram.messenger.utils.Choreographer60FpsContent;
 import org.telegram.messenger.utils.CountdownTimer;
@@ -1193,6 +1194,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     int documentAttachType;
     TLRPC.Document documentAttach;
     public boolean drawPhotoImage;
+    private String localPreviewPosterUrl;
+    private boolean waitingForLocalPreviewPoster;
     GradientClip clip;
     int pollAddButtonHeight;
     boolean hasLinkPreview;
@@ -6154,6 +6157,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 } else {
                     updateButtonState(false, false, false);
                 }
+                // A previously visible poster can be evicted while this row is detached.
+                if (localPreviewPosterUrl != null && drawPhotoImage && currentMessageObject != null && !frozen
+                        && !ExternalPreviewCellBinder.isLocalPosterReady(photoImage, localPreviewPosterUrl)) {
+                    rebindLocalPreviewPoster(currentMessageObject);
+                }
                 animatedEmojiReplyStack = AnimatedEmojiSpan.update(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, false, animatedEmojiReplyStack, drawCompactReply && compactReplyRow != null ? compactReplyRow.text : replyTextLayout);
                 animatedEmojiDescriptionStack = AnimatedEmojiSpan.update(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, false, animatedEmojiDescriptionStack, descriptionLayout);
                 updateAnimatedEmojis();
@@ -6539,6 +6547,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             pressedLinkType = -1;
             messageObject.forceUpdate = false;
             drawPhotoImage = false;
+            localPreviewPosterUrl = null;
+            waitingForLocalPreviewPoster = false;
             drawMediaCheckBox = false;
             hasLinkPreview = false;
             if (factCheck != null) {
@@ -7391,6 +7401,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     TLRPC.Document document;
                     TLRPC.Photo documentCover = null;
                     WebFile webDocument;
+                    boolean localPreviewPoster = false;
                     String directImageUrl = null;
                     int directImageWidth = 0;
                     int directImageHeight = 0;
@@ -7503,10 +7514,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         type = webPage.type;
                         duration = webPage.duration;
                         if (isCustomExternalPreviewSite(site_name) && photo == null && document == null) {
-                            if (linkVideoPreview != null && !TextUtils.isEmpty(linkVideoPreview.posterUrl)) {
-                                directImageUrl = linkVideoPreview.posterUrl;
-                                directImageWidth = linkVideoPreview.width;
-                                directImageHeight = linkVideoPreview.height;
+                            localPreviewPoster = ExternalPreviewCellBinder.isFoldogramWebPage(webPage);
+                            if (localPreviewPoster) {
+                                directImageUrl = ExternalPreviewCellBinder.getLocalPosterUrl(webPage, linkVideoPreview);
+                                directImageWidth = linkVideoPreview != null ? linkVideoPreview.width : webPage.embed_width;
+                                directImageHeight = linkVideoPreview != null ? linkVideoPreview.height : webPage.embed_height;
                             } else if (!TextUtils.isEmpty(webPage.embed_url)) {
                                 directImageUrl = webPage.embed_url;
                                 directImageWidth = webPage.embed_width;
@@ -8079,6 +8091,16 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     }
 
                     if (documentAttachType != DOCUMENT_ATTACH_TYPE_MUSIC && documentAttachType != DOCUMENT_ATTACH_TYPE_AUDIO && documentAttachType != DOCUMENT_ATTACH_TYPE_DOCUMENT) {
+                        // FOLDOGRAM-EXT-PREVIEW: keep the text and action, and reserve poster space only for a decoded image.
+                        if (localPreviewPoster && !TextUtils.isEmpty(directImageUrl)) {
+                            if (!ExternalPreviewExpiry.isExpired(directImageUrl)) {
+                                localPreviewPosterUrl = directImageUrl;
+                                waitingForLocalPreviewPoster = !ExternalPreviewCellBinder.loadLocalPoster(photoImage, directImageUrl);
+                            }
+                            if (localPreviewPosterUrl == null || waitingForLocalPreviewPoster) {
+                                directImageUrl = null;
+                            }
+                        }
                         if (stargift != null) {
                             final int size = dp(220);
                             drawImageButton = false;
@@ -8253,7 +8275,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                                 /*TODO*/
                                 photoImage.setImage(ImageLocation.getForWebFile(webDocument), currentPhotoFilter, null, null, webDocument.size, null, messageObject, 1);
                             } else if (directImageUrl != null) {
-                                photoImage.setImage(directImageUrl, currentPhotoFilter, null, null, 0);
+                                if (!localPreviewPoster) {
+                                    photoImage.setImage(directImageUrl, currentPhotoFilter, null, null, 0);
+                                }
                             } else if (documentAttachType == DOCUMENT_ATTACH_TYPE_WALLPAPER) {
                                 if (messageObject.mediaExists) {
                                     photoImage.setImage(ImageLocation.getForDocument(documentAttach), currentPhotoFilter, ImageLocation.getForDocument(currentPhotoObject, document), "b1", 0, "jpg", messageObject, 1);
@@ -8402,7 +8426,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                                 }
                             }
                         } else {
-                            photoImage.setImageBitmap((Drawable) null);
+                            if (!waitingForLocalPreviewPoster) {
+                                photoImage.setImageBitmap((Drawable) null);
+                            }
                             clearBlurredImage(blurredPhotoImage);
                             linkPreviewHeight -= dp(4);
                             totalHeight += dp(4);
@@ -15537,7 +15563,40 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     @Override
+    public void onImageLoadFailed(ImageReceiver imageReceiver) {
+        if (imageReceiver == photoImage && waitingForLocalPreviewPoster && attachedToWindow
+                && ExternalPreviewCellBinder.isLocalPosterRequest(photoImage, localPreviewPosterUrl)) {
+            ExternalPreviewManager.refreshFailedPoster(currentMessageObject, localPreviewPosterUrl);
+        }
+    }
+
+    private void rebindLocalPreviewPoster(MessageObject message) {
+        message.forceUpdate = true;
+        setMessageContent(message, currentMessagesGroup, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
+        requestLayout();
+    }
+
+    private void showLocalPreviewPosterWhenReady(ImageReceiver imageReceiver) {
+        if (imageReceiver != photoImage || !waitingForLocalPreviewPoster || currentMessageObject == null
+                || !ExternalPreviewCellBinder.isLocalPosterReady(photoImage, localPreviewPosterUrl)) {
+            return;
+        }
+        final MessageObject message = currentMessageObject;
+        final String posterUrl = localPreviewPosterUrl;
+        AndroidUtilities.runOnUIThread(() -> {
+            if (attachedToWindow && !frozen && currentMessageObject == message && waitingForLocalPreviewPoster
+                    && posterUrl.equals(localPreviewPosterUrl)
+                    && ExternalPreviewCellBinder.isLocalPosterReady(photoImage, posterUrl)) {
+                rebindLocalPreviewPoster(message);
+            }
+        });
+    }
+
+    @Override
     public void didSetImage(ImageReceiver imageReceiver, boolean set, boolean thumb, boolean memCache) {
+        if (set && !thumb) {
+            showLocalPreviewPosterWhenReady(imageReceiver);
+        }
         if (currentMessageObject != null && set) {
             if (setCurrentDiceValue(!memCache && !currentMessageObject.wasUnread)) {
                 return;

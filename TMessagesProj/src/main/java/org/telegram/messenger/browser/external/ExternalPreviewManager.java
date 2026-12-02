@@ -35,6 +35,10 @@ public final class ExternalPreviewManager {
         PreviewRepository.requestPreviewIfNeeded(messageObject);
     }
 
+    public static void refreshFailedPoster(MessageObject message, String posterUrl) {
+        PreviewRepository.refreshFailedPoster(message, posterUrl);
+    }
+
     public static boolean openCachedPreview(Context context, Uri uri) {
         return PreviewRepository.openCachedPreview(context, uri);
     }

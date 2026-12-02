@@ -4,7 +4,7 @@ import android.net.Uri;
 
 import java.util.Locale;
 
-/** Expiry of signed Meta CDN URLs, independent of the preview database's retention time. */
+/** Expiry of signed media CDN URLs, independent of the preview database's retention time. */
 public final class ExternalPreviewExpiry {
 
     private ExternalPreviewExpiry() {
@@ -25,19 +25,24 @@ public final class ExternalPreviewExpiry {
                 return false;
             }
             host = host.toLowerCase(Locale.US);
-            if (!host.equals("fbcdn.net") && !host.endsWith(".fbcdn.net")
-                    && !host.equals("cdninstagram.com") && !host.endsWith(".cdninstagram.com")) {
+            if (isHostOrSubdomain(host, "tiktokcdn.com") || isHostOrSubdomain(host, "tiktokcdn-us.com")
+                    || isHostOrSubdomain(host, "tiktokcdn-eu.com")) {
+                String expiry = uri.getQueryParameter("x-expires");
+                return expiry != null && expiry.matches("[0-9]{1,19}") && Long.parseLong(expiry) <= nowSeconds;
+            }
+            if (!isHostOrSubdomain(host, "fbcdn.net") && !isHostOrSubdomain(host, "cdninstagram.com")) {
                 return false;
             }
             // Meta's "oe" is a hexadecimal Unix timestamp. Unknown formats stay usable.
             String expiry = uri.getQueryParameter("oe");
-            if (expiry == null || !expiry.matches("[0-9a-fA-F]{1,16}")) {
-                return false;
-            }
-            return Long.parseLong(expiry, 16) <= nowSeconds;
+            return expiry != null && expiry.matches("[0-9a-fA-F]{1,16}") && Long.parseLong(expiry, 16) <= nowSeconds;
         } catch (IllegalArgumentException ignore) {
             return false;
         }
+    }
+
+    private static boolean isHostOrSubdomain(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
     }
 
     static boolean isExpired(ResolvedMedia media) {
