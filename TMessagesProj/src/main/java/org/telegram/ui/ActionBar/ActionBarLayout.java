@@ -81,6 +81,7 @@ import org.telegram.ui.EmptyBaseFragment;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.bots.BotWebViewSheet;
 import org.telegram.ui.Components.Bulletin;
+import org.telegram.ui.Components.AttachSheetDialog;
 import org.telegram.ui.Components.ChatAttachAlert;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FloatingDebug.FloatingDebugController;
@@ -3431,6 +3432,8 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
                     if (fragment.visibleDialog instanceof BottomSheet) {
                         BottomSheet sheet = (BottomSheet) fragment.visibleDialog;
                         addStartDescriptions(sheet.getThemeDescriptions());
+                    } else if (fragment.visibleDialog instanceof AttachSheetDialog) {
+                        addStartDescriptions(((AttachSheetDialog) fragment.visibleDialog).getThemeDescriptions());
                     } else if (fragment.visibleDialog instanceof AlertDialog) {
                         AlertDialog dialog = (AlertDialog) fragment.visibleDialog;
                         addStartDescriptions(dialog.getThemeDescriptions());
@@ -3448,6 +3451,8 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
                     addEndDescriptions(descriptions);
                     if (fragment.visibleDialog instanceof BottomSheet) {
                         addEndDescriptions(((BottomSheet) fragment.visibleDialog).getThemeDescriptions());
+                    } else if (fragment.visibleDialog instanceof AttachSheetDialog) {
+                        addEndDescriptions(((AttachSheetDialog) fragment.visibleDialog).getThemeDescriptions());
                     } else if (fragment.visibleDialog instanceof AlertDialog) {
                         addEndDescriptions(((AlertDialog) fragment.visibleDialog).getThemeDescriptions());
                     }
