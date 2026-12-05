@@ -99,7 +99,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ImageUpdater;
 import org.telegram.ui.Components.JoinCallAlert;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.MotionBackgroundDrawable;
+import org.telegram.utils.wallpaper.drawable.MotionBackgroundDrawable;
 import org.telegram.ui.Components.Premium.LimitReachedBottomSheet;
 import org.telegram.ui.Components.Reactions.ReactionsLayoutInBubble;
 import org.telegram.ui.Components.SwipeGestureSettingsView;
@@ -176,6 +176,8 @@ public class MessagesController extends BaseController implements NotificationCe
     public ArrayList<TLRPC.Dialog> dialogsGroupsOnly = new ArrayList<>();
     public DialogFilter[] selectedDialogFilter = new DialogFilter[2];
     private int dialogsLoadedTillDate = Integer.MAX_VALUE;
+    private boolean filterCachePreloaded;
+    private final SparseArray<Long> lastFilterCacheSavedHash = new SparseArray<>();
     public int unreadUnmutedDialogs;
     public ConcurrentHashMap<Long, Integer> dialogs_read_inbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
     public ConcurrentHashMap<Long, Integer> dialogs_read_outbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
@@ -531,6 +533,10 @@ public class MessagesController extends BaseController implements NotificationCe
     public boolean blockedCountry;
     public boolean preloadFeaturedStickers;
     public boolean showFiltersTooltip;
+    // Background building of the database indexes that are too slow for the blocking migration, see
+    // MessagesStorage.DEFERRED_INDEXES. On by default; the app config value "android_database_migration" = false is the
+    // kill switch. It is remembered, so it also holds for later launches until the server sends true again.
+    public volatile boolean databaseMigrationEnabled = true;
     public String gifSearchBot;
     public String imageSearchBot;
     public String dcDomainName;
@@ -1661,6 +1667,7 @@ public class MessagesController extends BaseController implements NotificationCe
         blockedCountry = mainPreferences.getBoolean("blockedCountry", false);
         suggestedLangCode = mainPreferences.getString("suggestedLangCode", "en");
         showFiltersTooltip = mainPreferences.getBoolean("showFiltersTooltip", false);
+        databaseMigrationEnabled = mainPreferences.getBoolean("databaseMigrationEnabled", true);
         pendingSuggestions = mainPreferences.getStringSet("pendingSuggestions", null);
         dismissedSuggestions = mainPreferences.getStringSet("dismissedSuggestions", null);
         transcribeButtonPressed = mainPreferences.getInt("transcribeButtonPressed", 0);
@@ -2558,6 +2565,20 @@ public class MessagesController extends BaseController implements NotificationCe
                             editor.putBoolean("showFiltersTooltip", showFiltersTooltip);
                             changed = true;
                             getNotificationCenter().postNotificationName(NotificationCenter.filterSettingsUpdated);
+                        }
+                    }
+                    break;
+                }
+                case "android_database_migration": {
+                    if (value.value instanceof TLRPC.TL_jsonBool) {
+                        TLRPC.TL_jsonBool bool = (TLRPC.TL_jsonBool) value.value;
+                        if (bool.value != databaseMigrationEnabled) {
+                            databaseMigrationEnabled = bool.value;
+                            editor.putBoolean("databaseMigrationEnabled", databaseMigrationEnabled);
+                            changed = true;
+                            if (databaseMigrationEnabled) {
+                                getMessagesStorage().onDatabaseMigrationEnabled();
+                            }
                         }
                     }
                     break;
@@ -4310,6 +4331,7 @@ public class MessagesController extends BaseController implements NotificationCe
         getTranslateController().cleanup();
         getSavedMessagesController().cleanup();
         GramWallet.cleanup(currentAccount);
+        org.telegram.ui.Wallet.GramWalletStaking.cleanup(currentAccount);
         if (storiesController != null) {
             storiesController.cleanup();
         }
@@ -4415,6 +4437,8 @@ public class MessagesController extends BaseController implements NotificationCe
         keptReadDialogs.clear();
         allDialogs.clear();
         dialogsLoadedTillDate = Integer.MAX_VALUE;
+        filterCachePreloaded = false;
+        lastFilterCacheSavedHash.clear();
         dialogsCanAddUsers.clear();
         dialogsMyChannels.clear();
         dialogsMyGroups.clear();
@@ -11376,6 +11400,7 @@ public class MessagesController extends BaseController implements NotificationCe
     private int DIALOGS_LOAD_TYPE_CACHE = 1;
     private int DIALOGS_LOAD_TYPE_CHANNEL = 2;
     private int DIALOGS_LOAD_TYPE_UNKNOWN = 3;
+    public static final int DIALOGS_LOAD_TYPE_FILTER_CACHE = 4;
 
     public void processLoadedDialogs(final TLRPC.messages_Dialogs dialogsRes, ArrayList<TLRPC.EncryptedChat> encChats, ArrayList<TLRPC.UserFull> fullUsers, int folderId, int offset, int count, int loadType, boolean resetEnd, boolean migrate, boolean fromCache) {
         Utilities.stageQueue.postRunnable(() -> {
@@ -11387,8 +11412,13 @@ public class MessagesController extends BaseController implements NotificationCe
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("loaded folderId " + folderId + " loadType " + loadType + " count " + dialogsRes.dialogs.size());
             }
-            if (loadType != DIALOGS_LOAD_TYPE_CACHE && !fromCache) {
+            final boolean isCacheLoad = loadType == DIALOGS_LOAD_TYPE_CACHE || loadType == DIALOGS_LOAD_TYPE_FILTER_CACHE;
+            if (!isCacheLoad && !fromCache) {
                 applyDialogsSpam(dialogsRes.dialogs);
+            }
+            if (loadType == DIALOGS_LOAD_TYPE_FILTER_CACHE && dialogsRes.dialogs.isEmpty()) {
+                AndroidUtilities.runOnUIThread(() -> filterCachePreloaded = true);
+                return;
             }
             long[] dialogsLoadOffset = getUserConfig().getDialogLoadOffsets(folderId);
             if (loadType == DIALOGS_LOAD_TYPE_CACHE && dialogsRes.dialogs.size() == 0) {
@@ -11606,7 +11636,7 @@ public class MessagesController extends BaseController implements NotificationCe
                 dialogs_read_outbox_max.put(d.id, Math.max(value, d.read_outbox_max_id));
             }
 
-            if (loadType != DIALOGS_LOAD_TYPE_CACHE) {
+            if (!isCacheLoad) {
                 ImageLoader.saveMessagesThumbs(dialogsRes.messages);
 
                 for (int a = 0; a < dialogsRes.messages.size(); a++) {
@@ -11642,17 +11672,19 @@ public class MessagesController extends BaseController implements NotificationCe
 
             TLRPC.Message lastMessageFinal = lastMessage;
             AndroidUtilities.runOnUIThread(() -> {
-                if (lastMessageFinal != null) {
+                if (loadType == DIALOGS_LOAD_TYPE_FILTER_CACHE) {
+                    filterCachePreloaded = true;
+                } else if (lastMessageFinal != null) {
                     dialogsLoadedTillDate = Math.min(dialogsLoadedTillDate, lastMessageFinal.date);
                 } else {
                     dialogsLoadedTillDate = Integer.MIN_VALUE;
                 }
-                if (loadType != DIALOGS_LOAD_TYPE_CACHE) {
+                if (!isCacheLoad) {
                     applyDialogsNotificationsSettings(dialogsRes.dialogs);
                     getMediaDataController().loadDraftsIfNeed();
                 }
-                putUsers(dialogsRes.users, loadType == DIALOGS_LOAD_TYPE_CACHE);
-                putChats(dialogsRes.chats, loadType == DIALOGS_LOAD_TYPE_CACHE);
+                putUsers(dialogsRes.users, isCacheLoad);
+                putChats(dialogsRes.chats, isCacheLoad);
                 if (fullUsers != null) {
                     for (int i = 0; i < fullUsers.size(); i++) {
                         long did = fullUsers.get(i).id;
@@ -11670,7 +11702,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         putEncryptedChat(encryptedChat, true);
                     }
                 }
-                if (!migrate && loadType != DIALOGS_LOAD_TYPE_UNKNOWN && loadType != DIALOGS_LOAD_TYPE_CHANNEL) {
+                if (!migrate && loadType != DIALOGS_LOAD_TYPE_UNKNOWN && loadType != DIALOGS_LOAD_TYPE_CHANNEL && loadType != DIALOGS_LOAD_TYPE_FILTER_CACHE) {
                     loadingDialogs.put(folderId, false);
                 }
                 boolean added = false;
@@ -11688,10 +11720,10 @@ public class MessagesController extends BaseController implements NotificationCe
                     if (migrate && lastDialogDate != 0 && value.last_message_date < lastDialogDate) {
                         continue;
                     }
-                    if (loadType != DIALOGS_LOAD_TYPE_CACHE) {
+                    if (!isCacheLoad) {
                         getMediaDataController().processServerAiChatStyle(value.id, 0, value.draft); // [AI-ALWAYS]
                     }
-                    if (loadType != DIALOGS_LOAD_TYPE_CACHE && value.draft instanceof TLRPC.TL_draftMessage) {
+                    if (!isCacheLoad && value.draft instanceof TLRPC.TL_draftMessage) {
                         getMediaDataController().saveDraft(value.id, 0, value.draft, null, false);
                     }
                     if (value.folder_id != folderId) {
@@ -11717,7 +11749,7 @@ public class MessagesController extends BaseController implements NotificationCe
                             getTranslateController().checkDialogMessageSure(key);
                         }
                     } else {
-                        if (loadType != DIALOGS_LOAD_TYPE_CACHE) {
+                        if (!isCacheLoad) {
                             currentDialog.notify_settings = value.notify_settings;
                         }
                         currentDialog.pinned = value.pinned;
@@ -11826,7 +11858,7 @@ public class MessagesController extends BaseController implements NotificationCe
 
                 putAllNeededDraftDialogs();
 
-                if (loadType != DIALOGS_LOAD_TYPE_CHANNEL && loadType != DIALOGS_LOAD_TYPE_UNKNOWN) {
+                if (loadType != DIALOGS_LOAD_TYPE_CHANNEL && loadType != DIALOGS_LOAD_TYPE_UNKNOWN && loadType != DIALOGS_LOAD_TYPE_FILTER_CACHE) {
                     if (!migrate) {
                         dialogsEndReached.put(folderId, (dialogsRes.dialogs.size() == 0 || dialogsRes.dialogs.size() != count) && loadType == 0);
                         if (archivedDialogsCount > 0 && archivedDialogsCount < 20 && folderId == 0) {
@@ -20365,9 +20397,31 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
         }
+        maybeSaveFilterCache(filter, dialogs);
         try {
             Collections.sort(allDialogs, dialogComparator);
         } catch (Exception e) {}
+    }
+
+    private void maybeSaveFilterCache(DialogFilter filter, ArrayList<TLRPC.Dialog> dialogs) {
+        if (!filterCachePreloaded || filter == null || filter.isDefault() || dialogs == null || dialogs.isEmpty()) {
+            return;
+        }
+        int limit = Math.min(50, dialogs.size());
+        long hash = 1;
+        for (int a = 0; a < limit; a++) {
+            hash = hash * 31 + dialogs.get(a).id;
+        }
+        Long prevHash = lastFilterCacheSavedHash.get(filter.id);
+        if (prevHash == null || prevHash != hash) {
+            lastFilterCacheSavedHash.put(filter.id, hash);
+            ArrayList<Pair<Long, Integer>> dialogDates = new ArrayList<>(limit);
+            for (int a = 0; a < limit; a++) {
+                TLRPC.Dialog d = dialogs.get(a);
+                dialogDates.add(new Pair<>(d.id, d.last_message_date));
+            }
+            getMessagesStorage().saveDialogFilterCache(filter.id, dialogDates);
+        }
     }
 
     public boolean canAddToForward(TLRPC.Dialog d) {
@@ -20582,6 +20636,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         }
                     }
                 }
+                maybeSaveFilterCache(sortingDialogFilter, dialogs);
             }
         }
 
