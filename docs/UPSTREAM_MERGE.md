@@ -188,7 +188,15 @@ The key scenario is the existing-user beta database upgrade path:
 5. Launch beta and verify there is no startup crash and no database migration or
    native-library failure.
 6. Give the owner a concise manual checklist focused on the upstream delta and
-   the merge's residual risks.
+   the merge's residual risks. Always include this PhotoViewer regression check,
+   even when Git merged the viewer without conflicts:
+   - Open a regular photo in a mixed album, swipe to a playable video, then
+     back to the photo. Close the viewer and reopen the photo. With controls
+     shown, the seek bar must work on the video and stay off the photo and
+     its thumbnail strip.
+   - When reviewing viewer changes, check that newly created video controls
+     start hidden and that an old animation cannot reveal them after activity
+     recreation. A cached visibility flag alone cannot hide a new view.
 7. Wait for the owner to test that installed beta. A response that the checklist
    passes, including an instruction such as "everything works, release it", is
    final device acceptance for the candidate.

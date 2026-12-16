@@ -30,7 +30,8 @@ Use this skill only for upstream DrKLO/Telegram sync work.
    `docs/UPSTREAM_MERGE.md` using only `com.rbnkv.foldogram.beta` from
    `:TMessagesProj_AppHockeyApp:installAfatHA_private`. Upgrade existing beta
    data in place, verify package/version and candidate provenance, launch it,
-   give the owner a merge-specific manual checklist, and wait for the result.
+   give the owner a merge-specific manual checklist including the PhotoViewer
+   regression check in `docs/UPSTREAM_MERGE.md`, and wait for the result.
    The owner's confirmation that the checklist passes is device acceptance.
    Never install over, clear, or uninstall the Google Play package
    `com.rbnkv.foldogram`.
