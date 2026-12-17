@@ -268,4 +268,25 @@
     <string name="PlacesNoResult">Места не найдены</string>
     <string name="PlacesSearching">Поиск мест…</string>
     <string name="PlacesLoadError">Не удалось загрузить места. Нажмите, чтобы повторить.</string>
+    <string name="ChecklistDictate">Надиктовать чек-лист</string>
+    <string name="ChecklistMicrophone">Диктовать</string>
+    <string name="ChecklistAutoEmoji">Подбирать эмодзи к пунктам</string>
+    <string name="ChecklistInsert">Добавить пункты</string>
+    <string name="ChecklistTranscript">Расшифровка</string>
+    <string name="ChecklistDictationHint">Перенос строки разделяет пункты. Русский текст делится автоматически.</string>
+    <string name="ChecklistNoSpeech">Не удалось расслышать. Попробуйте ещё раз или введите текст.</string>
+    <string name="ChecklistKeepNumbers">Оставить номера</string>
+    <string name="ChecklistDictationExample">Купить хлеб, забрать заказ…</string>
+    <string name="ChecklistListening">Слушаю…</string>
+    <string name="ChecklistFinishing">Обработка…</string>
+    <string name="ChecklistMicDenied">Разрешите доступ к микрофону для диктовки или введите пункты вручную.</string>
+    <string name="ChecklistSpeechFailed">Диктовка недоступна. Проверьте настройки распознавания или введите пункты вручную.</string>
+    <string name="ChecklistTooLong">Слишком длинная диктовка. Добавьте её по частям.</string>
+    <string name="ChecklistNoItems">Не удалось выделить пункты. Исправьте текст или надиктуйте ещё раз.</string>
+    <string name="ChecklistModelFailed">Не удалось открыть модель чек-листа. Расшифровку можно скопировать.</string>
+    <string name="ChecklistReview">Проверьте пункты</string>
+    <string name="ChecklistReviewNegation">В списке могло потеряться отрицание. Проверьте смысл каждого пункта.</string>
+    <string name="ChecklistLimits">Достигнут лимит чек-листа. Сократите заголовок, текст или количество пунктов.</string>
+    <string name="ChecklistForget">Сбросить запомненные правки</string>
+    <string name="ChecklistForgetConfirm">Удалить правки чек-листов, запомненные на этом устройстве для этого аккаунта?</string>
 </resources>

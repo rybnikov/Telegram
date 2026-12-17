@@ -73,14 +73,23 @@ public class DictationTextAnimator {
         }
     }
 
-    /** [DICT-DRAFT] streaming text at {@link #DRAFT_ALPHA}; once {@code settle} is set it eases to full. Kept last among
+    /** [DICT-DRAFT] streaming text at its draft opacity; once {@code settle} is set it eases to full. Kept last among
      *  the spans (re-added after new ones) so it scales the alpha FormingSpan's colour set. */
     public static class DraftSpan extends CharacterStyle implements UpdateAppearance {
+        private final float initialAlpha;
         long settle; // 0 = still a draft
 
+        public DraftSpan() {
+            this(DRAFT_ALPHA);
+        }
+
+        private DraftSpan(float initialAlpha) {
+            this.initialAlpha = initialAlpha;
+        }
+
         float alpha(long now) {
-            if (settle == 0) return DRAFT_ALPHA;
-            return DRAFT_ALPHA + (1f - DRAFT_ALPHA) * easeInOut(Math.max(0f, Math.min(1f, (now - settle) / (float) SETTLE_DURATION)));
+            if (settle == 0) return initialAlpha;
+            return initialAlpha + (1f - initialAlpha) * easeInOut(Math.max(0f, Math.min(1f, (now - settle) / (float) SETTLE_DURATION)));
         }
 
         boolean done(long now) {
@@ -198,8 +207,16 @@ public class DictationTextAnimator {
     private final Matrix shimmerMatrix = new Matrix();
     float shimmerAmount;
 
+    private final float draftAlpha;
+
     public DictationTextAnimator(TextView editText) {
+        this(editText, DRAFT_ALPHA);
+    }
+
+    /** A higher draft opacity keeps live words legible over a tinted input field. */
+    public DictationTextAnimator(TextView editText, float draftAlpha) {
         this.editText = editText;
+        this.draftAlpha = draftAlpha;
     }
 
     public void setWordListener(WordListener l) {
@@ -280,7 +297,7 @@ public class DictationTextAnimator {
         if (draft != null) {
             final int ds = e.getSpanStart(draft);
             if (ds >= 0 && ds < from) {
-                final DraftSpan settled = new DraftSpan();
+                final DraftSpan settled = new DraftSpan(draftAlpha);
                 settled.settle = now;
                 e.setSpan(settled, ds, from, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
@@ -294,7 +311,7 @@ public class DictationTextAnimator {
             if (en > st) e.setSpan(d, st, en, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (from < end) {
-            draft = new DraftSpan();
+            draft = new DraftSpan(draftAlpha);
             e.setSpan(draft, from, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         tick();

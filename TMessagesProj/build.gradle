@@ -50,6 +50,7 @@ configurations.all {
 }
 
 dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
     testImplementation 'junit:junit:4.13.2'
     implementation 'androidx.core:core:1.16.0'
     // Used directly (MutableIntList etc.). Since AGP 9 the compile classpath is no longer aligned

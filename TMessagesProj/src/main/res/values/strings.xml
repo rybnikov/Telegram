@@ -12193,4 +12193,25 @@
     <string name="AdsInfoCompactLaunchTitle">Easy to Launch</string>
     <string name="AdsInfoCompactLaunchText">Anyone can launch ads — even with minimal budgets.</string>
     <string name="AdsInfoCompactButton">Launch your Ad</string>
+    <string name="ChecklistDictate">Dictate checklist</string>
+    <string name="ChecklistMicrophone">Dictate</string>
+    <string name="ChecklistAutoEmoji">Add emoji to dictated items</string>
+    <string name="ChecklistInsert">Add items</string>
+    <string name="ChecklistTranscript">Transcript</string>
+    <string name="ChecklistDictationHint">Start a new line for each item. Russian text is split automatically.</string>
+    <string name="ChecklistNoSpeech">No speech detected. Try again or type your items.</string>
+    <string name="ChecklistKeepNumbers">Keep the numbers</string>
+    <string name="ChecklistDictationExample">Buy milk, pick up a parcel…</string>
+    <string name="ChecklistListening">Listening…</string>
+    <string name="ChecklistFinishing">Processing…</string>
+    <string name="ChecklistMicDenied">Allow microphone access to dictate, or type your items.</string>
+    <string name="ChecklistSpeechFailed">Dictation is unavailable. Check your speech settings or type your items.</string>
+    <string name="ChecklistTooLong">This dictation is too long. Add it in shorter parts.</string>
+    <string name="ChecklistNoItems">Could not find any items. Edit the transcript or dictate again.</string>
+    <string name="ChecklistModelFailed">Could not open the checklist model. Your transcript can still be copied.</string>
+    <string name="ChecklistReview">Review items</string>
+    <string name="ChecklistReviewNegation">A negative word may have been left out. Check the meaning of each item.</string>
+    <string name="ChecklistLimits">The checklist limit was reached. Shorten the title or items, or use fewer items.</string>
+    <string name="ChecklistForget">Reset learned corrections</string>
+    <string name="ChecklistForgetConfirm">Forget the checklist corrections learned on this device for this account?</string>
 </resources>

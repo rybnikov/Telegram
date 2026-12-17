@@ -11,6 +11,36 @@ Agents resolving upstream conflicts must protect invariants, not lines. If
 upstream now satisfies the invariant, remove the fork hook. If upstream rewrote
 the surrounding code, adapt the hook. Never choose `ours` or `theirs` blindly.
 
+## checklist-dictation
+
+The checklist attachment editor opens a voice sheet from the animated items
+header action. The sheet uses the message composer's recognizer, language
+settings, voice-reactive glow and word animations. Tapping the live text
+stops capture before editing, and pausing or dismissing ends capture. Its bundled
+Russian token classifier produces editable titles and items. Adding a dictation
+preserves existing entries. If the classifier drops a negation immediately
+before a retained word or puts it in a different item, the sheet asks for
+confirmation before inserting the draft. A consecutive spoken enumeration
+gets a preview with a choice to keep the numbers. Explicit lines and confirmed
+numbered items take precedence over learned boundaries. An empty final
+transcript never submits a provisional phrase or an earlier recording.
+Sending uses the normal checklist delegate, including its confirmation and
+scheduling flow. Confirmed boundary corrections are scoped to the account and
+list title and can be reset in the editor.
+
+The smile button toggles automatic emoji for this account, enabled by default.
+After boundary corrections, a second bundled ONNX classifier runs locally on
+the new items. It skips uncertain predictions, items containing emoji, and
+prefixes that would exceed the UTF-16 limit. The preview and insertion use
+the same result. Pending results cannot replace edits or a newer review.
+Only the original words inform learned boundaries. An unavailable emoji
+model leaves the plain list usable. Keep both graphs and their matching
+vocabularies together in `TMessagesProj/src/main/assets/checklist`.
+
+```json
+{"id":"checklist-dictation","criticality":"medium","anchors":[{"path":"TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPollLayout.java","contains":"this::appendDictation"},{"path":"TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPollLayout.java","contains":"learnDictation(todo.todo)","min_count":2},{"path":"TMessagesProj/src/main/java/org/telegram/ui/Components/ChecklistDictationDialog.java","contains":"new DictationRecognizer(context, account, dialogId"},{"path":"TMessagesProj/src/main/java/org/telegram/ui/Components/ChecklistDictationDialog.java","contains":"draft.review || draft.detachedNegation"},{"path":"TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPollLayout.java","contains":"ChecklistDictationDialog.suggestEmoji("}],"tests":["ChecklistPreferencesTest","ChecklistEmojiModelTest","ChecklistItemsHeaderTest","ChecklistDraftTest","ChecklistDictationInputTest","ChecklistDictationDialogTest","ChecklistDictationViewTest"]}
+```
+
 ## ext-preview
 
 Human explanation: Foldogram renders richer previews for external media sites

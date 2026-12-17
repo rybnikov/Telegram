@@ -90,6 +90,9 @@
 
 -keep class org.telegram.tgnet.** { *; }
 
+# ONNX Runtime JNI looks up Java constructors, fields and enum names.
+-keep class ai.onnxruntime.** { *; }
+
 # JLatexMath: macro/atom classes are loaded reflectively by Class.forName
 -keep class org.scilab.forge.jlatexmath.** { *; }
 -keep class ru.noties.jlatexmath.** { *; }

@@ -42,6 +42,8 @@ import android.widget.TextView;
 import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ChatObject;
+import org.telegram.messenger.checklist.ChecklistModel;
+import org.telegram.messenger.checklist.ChecklistPreferences;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
@@ -101,6 +103,10 @@ import androidx.recyclerview.widget.RecyclerView;
 public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout implements Theme.Colorable, SizeNotifierFrameLayout.SizeNotifierFrameLayoutDelegate, NotificationCenter.NotificationCenterDelegate {
 
     private final boolean todo;
+    private int forgetDictationRow = -1;
+    private ChecklistDictationDialog dictationDialog;
+    private List<String> dictatedItems, existingItems;
+    private String dictatedTitle;
 
     private final ListAdapter listAdapter;
     private final RecyclerListView listView;
@@ -399,7 +405,16 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
         listView.setPreserveFocusAfterLayout(true);
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            if (position == poll2vLimitByCountryListRow) {
+            if (position == forgetDictationRow && todo) {
+                new AlertDialog.Builder(getContext(), resourcesProvider)
+                    .setMessage(getString(R.string.ChecklistForgetConfirm))
+                    .setPositiveButton(getString(R.string.Reset), (d, i) -> {
+                        MessagesController.getMainSettings(parentAlert.currentAccount).edit().remove(preferencesKey()).apply();
+                        dictatedItems = null;
+                        updateRows();
+                        listAdapter.notifyDataSetChanged();
+                    }).setNegativeButton(getString(R.string.Cancel), null).show();
+            } else if (position == poll2vLimitByCountryListRow) {
                 CountrySelectBottomSheet sheet = new CountrySelectBottomSheet(getContext(), resourcesProvider);
                 sheet.setListener(new CountrySelectBottomSheet.Listener() {
                     @Override
@@ -734,6 +749,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
     @Override
     public void onPause() {
         super.onPause();
+        if (dictationDialog != null) dictationDialog.pauseCapture();
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
         }
@@ -817,16 +833,100 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
             if (chatActivity.isInScheduleMode()) {
                 AlertsCreator.createScheduleDatePickerDialog(chatActivity.getParentActivity(), chatActivity.getDialogId(), (notify, scheduleDate, scheduleRepeatPeriod) -> {
                     delegate.sendPoll(todo, null, null, null, notify, scheduleDate, payStars);
+                    learnDictation(todo.todo);
                     parentAlert.dismiss(true);
                 });
             } else {
                 delegate.sendPoll(todo, null, null, null, true, 0, payStars);
+                learnDictation(todo.todo);
                 parentAlert.dismiss(true);
             }
         });
     }
 
     private boolean smoothScrollToOption = false;
+
+    private void showChecklistDictation() {
+        if (dictationDialog != null) dictationDialog.dismiss();
+        dictationDialog = new ChecklistDictationDialog(getContext(), resourcesProvider, parentAlert.currentAccount,
+            parentAlert.getDialogId(), this::prepareDictation, this::appendDictation);
+        dictationDialog.show();
+    }
+
+    private String preferencesKey() {
+        return "checklist_boundaries_v1_" + UserConfig.getInstance(parentAlert.currentAccount).getClientUserId();
+    }
+
+    private ChecklistPreferences boundaryPreferences() {
+        return new ChecklistPreferences(MessagesController.getMainSettings(parentAlert.currentAccount).getString(preferencesKey(), ""));
+    }
+
+    private String dictationTitle(ChecklistModel.Draft draft) {
+        CharSequence current = getFixedString(questionString);
+        if (!TextUtils.isEmpty(current)) return current.toString();
+        return draft.title.isEmpty() ? getString(R.string.TodoItemsTitle) : draft.title;
+    }
+
+    private void prepareDictation(ChecklistModel.Draft draft, boolean emoji, Utilities.Callback<List<String>> ready) {
+        List<String> items = draft.explicitItems ? draft.items : boundaryPreferences().apply(dictationTitle(draft), draft.items);
+        if (!emoji || items.isEmpty() || items.size() > maxAnswersCount) {
+            ready.run(items);
+            return;
+        }
+        ChecklistDictationDialog.suggestEmoji(getContext().getAssets(), items,
+            getMessagesController().config.todoItemLengthMax.get(), ready);
+    }
+
+    private int appendDictation(ChecklistModel.Draft draft, List<String> items) {
+        final String title = dictationTitle(draft);
+        ArrayList<CharSequence> kept = new ArrayList<>();
+        List<String> prefix = new ArrayList<>();
+        for (int i = 0; i < answersCount; i++) {
+            CharSequence fixed = getFixedString(answers[i]);
+            if (!TextUtils.isEmpty(fixed)) {
+                kept.add(android.text.SpannedString.valueOf(answers[i]));
+                prefix.add(fixed.toString());
+            }
+        }
+        if (kept.size() + items.size() > maxAnswersCount || title.length() > getMessagesController().config.todoTitleLengthMax.get()) {
+            return R.string.ChecklistLimits;
+        }
+        for (String item : items) {
+            if (item.length() > getMessagesController().config.todoItemLengthMax.get()) return R.string.ChecklistLimits;
+        }
+        if (TextUtils.isEmpty(getFixedString(questionString))) questionString = title;
+        if (dictatedItems != null && dictatedTitle.equals(title) && prefix.size() == existingItems.size() + dictatedItems.size()
+            && prefix.subList(0, existingItems.size()).equals(existingItems)
+            && prefix.subList(existingItems.size(), prefix.size()).equals(dictatedItems)) {
+            dictatedItems.addAll(items);
+        } else {
+            existingItems = prefix;
+            dictatedItems = new ArrayList<>(items);
+            dictatedTitle = title;
+        }
+        for (String item : items) {
+            kept.add(Emoji.replaceEmoji(item, Theme.chat_msgTextPaint.getFontMetricsInt(), true));
+        }
+        Arrays.fill(answers, null);
+        answersCount = kept.size();
+        for (int i = 0; i < kept.size(); i++) answers[i] = kept.get(i);
+        updateRows();
+        listAdapter.notifyDataSetChanged();
+        checkDoneButton();
+        return 0;
+    }
+
+    private void learnDictation(TLRPC.TodoList sent) {
+        if (dictatedItems == null || sent.list.size() < existingItems.size()) return;
+        List<String> confirmed = new ArrayList<>();
+        for (TLRPC.TodoItem task : sent.list) confirmed.add(task.title.text);
+        if (!confirmed.subList(0, existingItems.size()).equals(existingItems)) return;
+        ChecklistPreferences prefs = boundaryPreferences();
+        if (prefs.learn(sent.title.text, dictatedItems, confirmed.subList(existingItems.size(), confirmed.size()))) {
+            MessagesController.getMainSettings(parentAlert.currentAccount).edit().putString(preferencesKey(), prefs.serialize()).apply();
+        }
+        dictatedItems = null;
+    }
     private int showMediaHintIndexAfterSmoothScroll = -1;
 
     private void onPollDoneButtonClick() {
@@ -1256,6 +1356,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
         }
         answerSectionRow = rowCount++;
         settingsHeaderRow = rowCount++;
+        forgetDictationRow = todo && MessagesController.getMainSettings(parentAlert.currentAccount).contains(preferencesKey()) ? rowCount++ : -1;
         if (todo) {
             allowMarkingRow = rowCount++;
             if (allowMarking) {
@@ -1308,6 +1409,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
             parentAlert.simpleActionBar.getTitleTextView().setBuildFullLayout(true);
         } catch (Exception ignore) {}
         if (todo) {
+            org.telegram.ui.Dictation.Dictation.refreshModels();
             setHeaderTitle(getString(R.string.TodoTitle));
         } else if (quizOnly) {
             setHeaderTitle(getString(R.string.NewQuiz));
@@ -1321,6 +1423,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
     @Override
     public void onDestroy() {
         super.onDestroy();
+        if (dictationDialog != null) dictationDialog.dismiss();
         destroyed = true;
         parentAlert.sizeNotifierFrameLayout.removeDelegate(this);
 
@@ -1335,7 +1438,14 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
 
     @Override
     public void onHidden() {
+        if (dictationDialog != null) dictationDialog.dismiss();
         parentAlert.updateDoneItemEnabled();
+    }
+
+    @Override
+    public boolean onDismiss() {
+        if (dictationDialog != null) dictationDialog.dismiss();
+        return super.onDismiss();
     }
 
     @Override
@@ -1995,6 +2105,8 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
         private static final int VIEW_TYPE_INPUT_QUESTION = 4;
         private static final int VIEW_TYPE_INPUT_DESCRIPTION = 11;
         private static final int VIEW_TYPE_CHECK_V2 = 10;
+        private static final int VIEW_TYPE_RESET_DICTATION = 12;
+        private static final int VIEW_TYPE_CHECKLIST_HEADER = 13;
 
         private final Context mContext;
 
@@ -2024,7 +2136,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
                             if (quizOnly) {
                                 cell.setText(getString(R.string.QuizAnswers));
                             } else {
-                                cell.setText(getString(todo ? R.string.TodoItemsTitle : R.string.AnswerOptions2));
+                                cell.setText(getString(R.string.AnswerOptions2));
                             }
                         } else if (position == settingsHeaderRow) {
                             cell.setText(getString(R.string.Settings));
@@ -2055,9 +2167,13 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
                     }
                     break;
                 }
+                case VIEW_TYPE_RESET_DICTATION:
                 case 3: {
                     TextCell textCell = (TextCell) holder.itemView;
-                    if (position == poll2vLimitByCountryListRow) {
+                    if (position == forgetDictationRow) {
+                        textCell.setColors(Theme.key_telegram_color_text, Theme.key_telegram_color_text);
+                        textCell.setTextAndIcon(getString(R.string.ChecklistForget), R.drawable.msg_delete, false);
+                    } else if (position == poll2vLimitByCountryListRow) {
                         checkAllowedCountriesList(textCell, false);
                     } else if (position == poll2vLimitDurationTimeRow) {
                         checkDurationInfoRow(textCell, false);
@@ -2235,7 +2351,8 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == addAnswerRow
+            if (position == RecyclerView.NO_POSITION) return false;
+            return position == forgetDictationRow || position == addAnswerRow
                 || position == poll2vQuizRow
                 || position == poll2vAnonymousRow || position == poll2vMultipleRow
                 || position == poll2vAllowAddingRow || position == poll2vLimitDurationRow
@@ -2249,6 +2366,9 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
         public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
             View view;
             switch (viewType) {
+                case VIEW_TYPE_CHECKLIST_HEADER:
+                    view = new ChecklistItemsHeader(mContext, resourcesProvider, v -> showChecklistDictation());
+                    break;
                 case VIEW_TYPE_HEADER:
                     view = new HeaderCell(mContext, Theme.key_windowBackgroundWhiteBlueHeader, 21, 15, false, resourcesProvider);
                     break;
@@ -2262,6 +2382,7 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
                 case 2:
                     view = new TextInfoPrivacyCell(mContext, resourcesProvider);
                     break;
+                case VIEW_TYPE_RESET_DICTATION:
                 case 3:
                     view = new TextCell(mContext, resourcesProvider);
                     break;
@@ -2706,12 +2827,16 @@ public class ChatAttachAlertPollLayout extends ChatAttachAlert.AttachAlertLayout
                     position == poll2vShuffleRow || position == poll2vLimitDurationRow ||
                     position == poll2vSubscribersOnlyRow.row || position == poll2vLimitByCountryRow.row) {
                 return VIEW_TYPE_CHECK_V2;
+            } else if (todo && position == answerHeaderRow) {
+                return VIEW_TYPE_CHECKLIST_HEADER;
             } else if (position == questionHeaderRow || position == answerHeaderRow || position == settingsHeaderRow || position == solutionRowHeader) {
                 return VIEW_TYPE_HEADER;
             } else if (position == questionSectionRow) {
                 return 1;
             } else if (position == answerSectionRow || position == settingsSectionRow || position == solutionInfoRow || position == poll2vLimitDurationHideResultsRowInfo) {
                 return 2;
+            } else if (position == forgetDictationRow) {
+                return VIEW_TYPE_RESET_DICTATION;
             } else if (position == addAnswerRow || position == poll2vLimitDurationTimeRow || position == poll2vLimitByCountryListRow) {
                 return 3;
             } else if (position == questionRow) {
