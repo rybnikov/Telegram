@@ -17,6 +17,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.duress.EmergencyPasscode;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.VideoPlayer;
 
@@ -186,6 +187,11 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
 
     private void playNext(int expectedGeneration) {
         if (expectedGeneration != generation || destroyed) return;
+        // FOLDOGRAM-DURESS: the emergency code can hide the chat while it is being read.
+        if (EmergencyPasscode.isHidden(accountInstance.getCurrentAccount(), activeDialogId)) {
+            stop();
+            return;
+        }
         if (nextIndex >= queue.size()) {
             completedAll = true;
             stop();

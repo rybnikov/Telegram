@@ -13,6 +13,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserObject;
+import org.telegram.messenger.duress.EmergencyPasscode;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayList;
@@ -583,6 +584,8 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         if (dialogs == null || dialogs.isEmpty()) {
             return result;
         }
+        // The main and folder lists do not come from getDialogSource().
+        dialogs = withoutHidden(currentAccount, dialogs);
         for (int i = 0; i < dialogs.size(); i++) {
             TLRPC.Dialog dialog = dialogs.get(i);
             if (dialog == null || dialog.id == 0) {
@@ -686,7 +689,23 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         if (dialogs == null || dialogs.isEmpty()) {
             dialogs = messagesController.getDialogs(0);
         }
-        return dialogs != null ? dialogs : new ArrayList<>();
+        return dialogs != null ? withoutHidden(currentAccount, dialogs) : new ArrayList<>();
+    }
+
+    /** FOLDOGRAM-DURESS: emergency-hidden chats never reach the car: lists, search or compose. */
+    @NonNull
+    static ArrayList<TLRPC.Dialog> withoutHidden(int account, @NonNull ArrayList<TLRPC.Dialog> dialogs) {
+        if (!EmergencyPasscode.isActive(account)) {
+            return dialogs;
+        }
+        ArrayList<TLRPC.Dialog> result = new ArrayList<>(dialogs.size());
+        for (int i = 0; i < dialogs.size(); i++) {
+            TLRPC.Dialog dialog = dialogs.get(i);
+            if (dialog != null && !EmergencyPasscode.isHidden(account, dialog.id)) {
+                result.add(dialog);
+            }
+        }
+        return result;
     }
 
     @NonNull

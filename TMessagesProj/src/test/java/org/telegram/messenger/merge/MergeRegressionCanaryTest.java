@@ -49,7 +49,7 @@ public final class MergeRegressionCanaryTest {
             }
         }
         assertEquals("Unexpected registry feature count", 16, features.size());
-        assertEquals("Unexpected registry anchor count", 182, checkedAnchors);
+        assertEquals("Unexpected registry anchor count", 183, checkedAnchors);
     }
 
     @Test
