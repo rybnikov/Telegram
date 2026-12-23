@@ -372,10 +372,6 @@ public final class PlacesStorage {
         return "SELECT 1 FROM " + (source == 0 ? "messages_v2" : "messages_topics") + " WHERE uid=? AND mid=? LIMIT 1";
     }
 
-    public static void indexMessages(MessagesStorage storage, int account, ArrayList<MessageObject> messages) throws Exception {
-        indexMessages(storage, account, messages, true);
-    }
-
     static boolean isTemporaryId(TLRPC.Message message) {
         return message.id <= 0 && !DialogObject.isEncryptedDialog(message.dialog_id);
     }

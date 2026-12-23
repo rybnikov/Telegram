@@ -27,6 +27,7 @@ import org.telegram.messenger.places.Place;
 import org.telegram.messenger.places.PlaceDetails;
 import org.telegram.messenger.places.PlaceDetailsResolver;
 import org.telegram.messenger.places.PlaceEntry;
+import org.telegram.messenger.places.PlaceEvents;
 import org.telegram.messenger.places.PlaceExtractor;
 import org.telegram.messenger.places.PlacesResolver;
 import org.telegram.messenger.places.PlacesStorage;
@@ -414,19 +415,8 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
         }
         if ((id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.replaceMessagesObjects)
                 && args.length > 1 && args[1] instanceof ArrayList) {
-            if (id == NotificationCenter.didReceiveNewMessages && args.length > 2 && Boolean.TRUE.equals(args[2])) return;
-            ArrayList<?> values = (ArrayList<?>) args[1];
-            ArrayList<MessageObject> messages = new ArrayList<>();
-            for (Object value : values) {
-                // A message still being sent has a temporary negative id that is renamed in place
-                // on success (no trigger fires), so indexing it would leave a duplicate row.
-                if (value instanceof MessageObject && !((MessageObject) value).scheduled
-                        && ((MessageObject) value).getId() > 0 && !((MessageObject) value).isSending()) {
-                    MessageObject message = (MessageObject) value;
-                    message.messageOwner.dialog_id = message.getDialogId();
-                    messages.add(message);
-                }
-            }
+            if (!PlaceEvents.isHistory(id, args)) return;
+            ArrayList<MessageObject> messages = PlaceEvents.messages(id, args);
             if (!messages.isEmpty()) {
                 MessageObject newest = messages.get(0);
                 for (MessageObject message : messages) {

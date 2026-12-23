@@ -336,16 +336,14 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
                 && (Long) args[0] != dialog && (Long) args[0] != merged) return;
         if ((id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.replaceMessagesObjects)
                 && args.length > 1 && args[1] instanceof ArrayList) {
-            ArrayList<?> values = (ArrayList<?>) args[1];
-            ArrayList<MessageObject> updates = new ArrayList<>();
-            for (Object value : values) {
-                if (value instanceof MessageObject) updates.add((MessageObject) value);
-            }
+            if (!PlaceEvents.isHistory(id, args)) return;
+            ArrayList<MessageObject> updates = PlaceEvents.messages(id, args);
+            boolean edits = id == NotificationCenter.replaceMessagesObjects;
             if (!updates.isEmpty()) {
                 cancel();
                 storage.getStorageQueue().postRunnable(() -> {
                     try {
-                        PlacesStorage.indexMessages(storage, this.account, updates);
+                        PlacesStorage.indexMessages(storage, this.account, updates, edits);
                     } catch (Exception e) {
                         storage.checkSQLException(e);
                     }
