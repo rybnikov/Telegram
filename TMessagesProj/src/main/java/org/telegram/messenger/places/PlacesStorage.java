@@ -196,7 +196,7 @@ public final class PlacesStorage {
         ArrayList<Integer> sources = new ArrayList<>();
         try {
             while (c.next()) {
-                batch.add(readMessage(c, account));
+                batch.add(readPending(c, account));
                 mids.add(c.intValue(2));
                 sources.add(c.intValue(3));
             }
@@ -205,10 +205,7 @@ public final class PlacesStorage {
         try {
             for (int i = 0; i < batch.size(); i++) {
                 TLRPC.Message message = batch.get(i);
-                if (message != null) {
-                    long topic = MessageObject.getTopicId(account, message, storage.getForumTypeFlags(dialog));
-                    put(db, message, topic);
-                }
+                if (message != null) indexPending(storage, db, account, message, dialog);
                 db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + dialog + " AND mid=" + mids.get(i)
                         + " AND source=" + sources.get(i)).stepThis().dispose();
             }
@@ -235,7 +232,7 @@ public final class PlacesStorage {
         ArrayList<Integer> sources = new ArrayList<>();
         try {
             while (c.next()) {
-                batch.add(readMessage(c, account));
+                batch.add(readPending(c, account));
                 dialogs.add(c.longValue(1));
                 mids.add(c.intValue(2));
                 sources.add(c.intValue(3));
@@ -247,11 +244,7 @@ public final class PlacesStorage {
         try {
             for (int i = 0; i < batch.size(); i++) {
                 TLRPC.Message message = batch.get(i);
-                if (message != null) {
-                    long dialog = dialogs.get(i);
-                    long topic = MessageObject.getTopicId(account, message, storage.getForumTypeFlags(dialog));
-                    put(db, message, topic);
-                }
+                if (message != null) indexPending(storage, db, account, message, dialogs.get(i));
                 db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + dialogs.get(i)
                         + " AND mid=" + mids.get(i) + " AND source=" + sources.get(i)).stepThis().dispose();
             }
@@ -267,6 +260,29 @@ public final class PlacesStorage {
             return more;
         } finally {
             remaining.dispose();
+        }
+    }
+
+    /**
+     * One unreadable message must not block the queue: it is logged and its pending row is removed
+     * like any other. Database errors still propagate and leave the batch to be retried.
+     */
+    private static TLRPC.Message readPending(SQLiteCursor cursor, int account) throws Exception {
+        try {
+            return readMessage(cursor, account);
+        } catch (RuntimeException e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    /** See {@link #readPending}. */
+    private static void indexPending(MessagesStorage storage, SQLiteDatabase db, int account,
+                                     TLRPC.Message message, long dialog) throws Exception {
+        try {
+            put(db, message, MessageObject.getTopicId(account, message, storage.getForumTypeFlags(dialog)));
+        } catch (RuntimeException e) {
+            FileLog.e(e);
         }
     }
 

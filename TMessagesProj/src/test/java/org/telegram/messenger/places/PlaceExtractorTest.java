@@ -106,4 +106,17 @@ public class PlaceExtractorTest {
         assertEquals(53, PlaceExtractor.extract(m).get(0).latitude, 0);
         m.media = null; assertTrue(PlaceExtractor.extract(m).isEmpty());
     }
+
+    @Test public void malformedPlacePathsNeverThrow() {
+        for (String url : new String[]{"https://www.google.com/maps/place//", "https://www.google.com/maps/place/",
+                "https://www.google.com/maps/place///", "https://www.google.com/maps/place//@55.7,37.6,17z"}) {
+            Place place = PlaceExtractor.parse(url);
+            assertNotNull(url, place);
+            assertNull(url, place.title);
+        }
+        assertEquals("Red Square", PlaceExtractor.parse("https://www.google.com/maps/place/Red+Square/@55.7,37.6,17z").title);
+        TLRPC.TL_message message = new TLRPC.TL_message();
+        message.message = "look https://www.google.com/maps/place// here";
+        assertEquals(1, PlaceExtractor.extract(message).size());
+    }
 }

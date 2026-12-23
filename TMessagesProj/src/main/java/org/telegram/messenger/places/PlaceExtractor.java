@@ -1,6 +1,7 @@
 package org.telegram.messenger.places;
 
 import android.net.Uri;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.tgnet.TLRPC;
 import java.util.ArrayList;
@@ -19,7 +20,20 @@ public final class PlaceExtractor {
     private static final Pattern GOOGLE_POINT = Pattern.compile("!3d(-?[0-9.]+)!4d(-?[0-9.]+)");
     private PlaceExtractor() {}
 
+    /**
+     * Links come from any sender and are parsed on the UI thread too: a malformed one is "not a
+     * place", never an exception.
+     */
     public static Place parse(String value) {
+        try {
+            return parseUrl(value);
+        } catch (RuntimeException e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    private static Place parseUrl(String value) {
         if (value == null || value.length() > 8192) return null;
         String url = value.matches("(?i)^https?://.*") ? value : "https://" + value;
         Uri uri = Uri.parse(url);
@@ -57,7 +71,12 @@ public final class PlaceExtractor {
                 }
                 if (query != null && place.latitude == null) place.title = query;
                 int start = path.indexOf("/place/");
-                if (start >= 0) place.title = path.substring(start + 7).split("/")[0].replace('+', ' ');
+                if (start >= 0) {
+                    String name = path.substring(start + 7);
+                    int end = name.indexOf('/');
+                    if (end >= 0) name = name.substring(0, end);
+                    if (!name.isEmpty()) place.title = name.replace('+', ' ');
+                }
                 break;
             }
             case APPLE: {
