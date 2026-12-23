@@ -25,6 +25,7 @@ import java.util.Locale;
 public final class PlacesRepository implements NotificationCenter.NotificationCenterDelegate {
     public enum State { LOADING, READY, EMPTY, END, ERROR }
     private static final int PAGE = 50;
+    private static final int MAX_STALE_RETRIES = 3;
     public static final Comparator<PlaceEntry> NEWEST_FIRST = (a, b) -> {
         int date = Integer.compare(b.message.messageOwner.date, a.message.messageOwner.date);
         if (date != 0) return date;
@@ -44,7 +45,7 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
     public final ArrayList<PlaceEntry> entries = new ArrayList<>();
     public State state = State.LOADING;
     private boolean closed, initialized, busy;
-    private int generation, requestId, target = PAGE;
+    private int generation, requestId, target = PAGE, staleRetries;
     private String query = "";
 
     public PlacesRepository(int account, long dialog, long topic, long merged, Runnable listener) {
@@ -222,7 +223,9 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
         int token = generation;
         storage.getStorageQueue().postRunnable(() -> {
             try {
-                long epoch = PlacesStorage.epoch(storage.getDatabase());
+                // Only deletions and edits can make the answer stale. The write epoch moves with
+                // every message of the account and would reject most answers of a busy one.
+                long epoch = PlacesStorage.deletionEpoch(storage.getDatabase());
                 AndroidUtilities.runOnUIThread(() -> send(stream, token, epoch));
             } catch (Exception e) {
                 storage.checkSQLException(e);
@@ -276,13 +279,15 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
             storage.putUsersAndChats(res.users, res.chats, true, true);
             MessagesController.getInstance(account).removeDeletedMessagesFromPlacesSearch(stream.dialog, res.messages);
             storage.getStorageQueue().postRunnable(() -> {
-                boolean accepted = false;
+                boolean accepted = false, failed = false;
                 try {
                     SQLiteDatabase db = storage.getDatabase();
-                    if (epoch == PlacesStorage.epoch(db)) {
+                    if (epoch == PlacesStorage.deletionEpoch(db)) {
                         db.beginTransaction();
                         try {
                             for (TLRPC.Message m : res.messages) {
+                                // The stored copy may be newer than the answer; the next read drains it.
+                                if (PlacesStorage.queueLocalCopy(db, m)) continue;
                                 long messageTopic = topic != 0 ? topic : MessageObject.getTopicId(account, m, storage.getForumTypeFlags(stream.dialog));
                                 PlacesStorage.put(db, m, messageTopic);
                             }
@@ -291,17 +296,22 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
                         } finally { db.commitTransaction(); }
                         accepted = true;
                     }
-                } catch (Exception e) { storage.checkSQLException(e); }
-                final boolean saved = accepted;
+                } catch (Exception e) { storage.checkSQLException(e); failed = true; }
+                final boolean saved = accepted, failure = failed;
                 AndroidUtilities.runOnUIThread(() -> {
                     if (closed || token != generation) return;
                     busy = false;
                     if (saved) {
+                        staleRetries = 0;
                         stream.offset = nextOffset; stream.date = nextDate; stream.done = done; stream.head = next.head;
                         if (!query.isEmpty()) for (TLRPC.Message m : res.messages) searchMatches.add(m.dialog_id + ":" + m.id);
                         read(false, true);
+                    } else if (!failure && staleRetries < MAX_STALE_RETRIES) {
+                        // An intervening edit/delete won. Never resurrect its stale response: ask again.
+                        staleRetries++;
+                        fetch(stream);
                     } else {
-                        // An intervening edit/delete won. Never resurrect its stale response.
+                        staleRetries = 0;
                         fail(token);
                     }
                 });
@@ -317,7 +327,7 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
     private void cancel() {
         generation++;
         if (requestId != 0) ConnectionsManager.getInstance(account).cancelRequest(requestId, true);
-        requestId = 0; busy = false;
+        requestId = 0; busy = false; staleRetries = 0;
     }
 
     private final Runnable refresh = () -> { if (initialized && !closed) { cancel(); read(false, true); } };

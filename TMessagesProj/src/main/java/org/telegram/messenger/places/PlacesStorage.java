@@ -159,12 +159,10 @@ public final class PlacesStorage {
     /** See {@link #DELETION_EPOCH_ROW_SQL}. */
     public static long deletionEpoch(SQLiteDatabase db) throws Exception {
         SQLiteCursor c = db.queryFinalized("SELECT version FROM places_epoch_v1 WHERE id = 2");
-        try { return c.next() ? c.longValue(0) : 0; } finally { c.dispose(); }
-    }
-
-    public static long epoch(SQLiteDatabase db) throws Exception {
-        SQLiteCursor c = db.queryFinalized("SELECT version FROM places_epoch_v1 WHERE id = 1");
-        try { return c.next() ? c.longValue(0) : 0; } finally { c.dispose(); }
+        try { if (c.next()) return c.longValue(0); } finally { c.dispose(); }
+        // Legacy 180 databases lack the row, and a bump of a missing row would go unnoticed.
+        db.executeFast(deletionEpochRowSql()).stepThis().dispose();
+        return 0;
     }
 
     /** Also deletes search-only rows that never existed in messages_v2. Invalidates in-flight requests. */
