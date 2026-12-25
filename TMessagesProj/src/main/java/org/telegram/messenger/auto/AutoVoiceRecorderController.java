@@ -104,10 +104,10 @@ final class AutoVoiceRecorderController {
         if (activeRecorder == null) {
             return;
         }
+        activeRecorder.detachCallback();
+        // A recording the user already stopped is still sent.
         if (state == State.STARTING || state == State.RECORDING || state == State.ERROR) {
             activeRecorder.cancelAndDiscard();
-        } else if (state == State.STOPPING || state == State.SENDING) {
-            activeRecorder.detachCallback();
         }
         activeRecorder = null;
         activeDialogId = 0;
