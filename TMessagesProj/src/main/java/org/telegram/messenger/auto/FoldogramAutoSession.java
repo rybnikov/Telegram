@@ -4,29 +4,85 @@ import android.content.Intent;
 
 import androidx.annotation.NonNull;
 import androidx.car.app.Screen;
+import androidx.car.app.ScreenManager;
 import androidx.car.app.Session;
 import androidx.lifecycle.DefaultLifecycleObserver;
+import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 
 import org.telegram.messenger.AccountInstance;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.places.PlaceDetailsResolver;
 
-public class FoldogramAutoSession extends Session {
+/**
+ * Shows the account that was selected when the car connected. When it signs out, the session moves
+ * to another signed-in account, or asks to sign in and continues once somebody does.
+ */
+public class FoldogramAutoSession extends Session implements NotificationCenter.NotificationCenterDelegate {
 
-    private final int currentAccount = UserConfig.selectedAccount;
-    private final AccountInstance accountInstance = AccountInstance.getInstance(currentAccount);
-    private final AutoSessionConnectionLease connectionLease = new AutoSessionConnectionLease(currentAccount);
-    private AutoAvatarProvider avatarProvider;
-    private AutoGeoRepository geoRepository;
-    private AutoMessagePreviewRepository messagePreviewRepository;
-    private AutoDialogsRepository dialogsRepository;
-    private AutoVoiceRecorderController voiceRecorderController;
-    private AutoSpeechController speechController;
-    private AutoUnreadPlaybackController playbackController;
-    private AutoPlacesRepository placesRepository;
-    private AutoPlaceItemFactory placeItemFactory;
-    private AutoConversationItemFactory conversationItemFactory;
+    static final int NO_ACCOUNT = -1;
+
+    /** Everything bound to one account; released as a whole on sign-out or disconnect. */
+    private final class AccountScope {
+        final int account;
+        final AutoSessionConnectionLease connectionLease;
+        final AutoDialogsRepository dialogsRepository;
+        final AutoVoiceRecorderController voiceRecorderController;
+        final AutoSpeechController speechController;
+        final AutoUnreadPlaybackController playbackController;
+        final AutoPlacesRepository placesRepository;
+        final AutoPlaceItemFactory placeItemFactory;
+        final AutoConversationItemFactory conversationItemFactory;
+        final AutoAvatarProvider avatarProvider;
+        final AccountInstance accountInstance;
+
+        AccountScope(int account) {
+            this.account = account;
+            accountInstance = AccountInstance.getInstance(account);
+            connectionLease = new AutoSessionConnectionLease(account);
+            avatarProvider = new AutoAvatarProvider(account, accountInstance);
+            AutoGeoRepository geoRepository = new AutoGeoRepository(accountInstance, () -> {
+            });
+            AutoMessagePreviewRepository messagePreviewRepository = new AutoMessagePreviewRepository(accountInstance, () -> {
+            });
+            dialogsRepository = new AutoDialogsRepository(account, accountInstance, avatarProvider, geoRepository, messagePreviewRepository);
+            geoRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
+            messagePreviewRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
+            voiceRecorderController = new AutoVoiceRecorderController(getCarContext(), account);
+            speechController = new AutoSpeechController(getCarContext(), voiceRecorderController);
+            playbackController = new AutoUnreadPlaybackController(
+                    getCarContext(), accountInstance, speechController, voiceRecorderController);
+            placesRepository = new AutoPlacesRepository(account, accountInstance, avatarProvider,
+                    new PlaceDetailsResolver(getCarContext().getApplicationContext(), account));
+            placeItemFactory = new AutoPlaceItemFactory(getCarContext(), avatarProvider);
+            conversationItemFactory = new AutoConversationItemFactory(
+                    getCarContext(), account, accountInstance, avatarProvider, geoRepository,
+                    messagePreviewRepository, voiceRecorderController, playbackController);
+            connectionLease.acquire();
+            dialogsRepository.start();
+            placesRepository.start();
+        }
+
+        Screen createScreen() {
+            return new ChatListScreen(getCarContext(), account, accountInstance,
+                    dialogsRepository, conversationItemFactory, voiceRecorderController, avatarProvider,
+                    placesRepository, placeItemFactory, speechController);
+        }
+
+        void destroy() {
+            playbackController.destroy();
+            voiceRecorderController.destroy();
+            speechController.destroy();
+            placesRepository.destroy();
+            dialogsRepository.destroy();
+            connectionLease.release();
+        }
+    }
+
+    private final Runnable checkAccount = this::checkAccount;
+    private AccountScope scope;
     private boolean initialized;
 
     @NonNull
@@ -34,43 +90,77 @@ public class FoldogramAutoSession extends Session {
     public Screen onCreateScreen(@NonNull Intent intent) {
         if (!initialized) {
             initialized = true;
-            avatarProvider = new AutoAvatarProvider(currentAccount, accountInstance);
-            geoRepository = new AutoGeoRepository(accountInstance, () -> {
-            });
-            messagePreviewRepository = new AutoMessagePreviewRepository(accountInstance, () -> {
-            });
-            dialogsRepository = new AutoDialogsRepository(currentAccount, accountInstance, avatarProvider, geoRepository, messagePreviewRepository);
-            geoRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
-            messagePreviewRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
-            voiceRecorderController = new AutoVoiceRecorderController(getCarContext(), currentAccount);
-            speechController = new AutoSpeechController(getCarContext(), voiceRecorderController);
-            playbackController = new AutoUnreadPlaybackController(
-                    getCarContext(), accountInstance, speechController, voiceRecorderController);
-            PlaceDetailsResolver placeDetailsResolver = new PlaceDetailsResolver(
-                    getCarContext().getApplicationContext(), currentAccount);
-            placesRepository = new AutoPlacesRepository(
-                    currentAccount, accountInstance, avatarProvider, placeDetailsResolver);
-            placeItemFactory = new AutoPlaceItemFactory(getCarContext(), avatarProvider);
-            conversationItemFactory = new AutoConversationItemFactory(
-                    getCarContext(), currentAccount, accountInstance, avatarProvider, geoRepository,
-                    messagePreviewRepository, voiceRecorderController, playbackController);
-            connectionLease.acquire();
-            dialogsRepository.start();
-            placesRepository.start();
+            for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+                NotificationCenter center = NotificationCenter.getInstance(account);
+                center.addObserver(this, NotificationCenter.appDidLogout);
+                center.addObserver(this, NotificationCenter.mainUserInfoChanged);
+            }
             getLifecycle().addObserver(new DefaultLifecycleObserver() {
                 @Override
                 public void onDestroy(@NonNull LifecycleOwner owner) {
-                    playbackController.destroy();
-                    voiceRecorderController.destroy();
-                    speechController.destroy();
-                    placesRepository.destroy();
-                    dialogsRepository.destroy();
-                    connectionLease.release();
+                    AndroidUtilities.cancelRunOnUIThread(checkAccount);
+                    for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+                        NotificationCenter center = NotificationCenter.getInstance(account);
+                        center.removeObserver(FoldogramAutoSession.this, NotificationCenter.appDidLogout);
+                        center.removeObserver(FoldogramAutoSession.this, NotificationCenter.mainUserInfoChanged);
+                    }
+                    if (scope != null) scope.destroy();
+                    scope = null;
                 }
             });
         }
-        return new ChatListScreen(getCarContext(), currentAccount, accountInstance,
-                dialogsRepository, conversationItemFactory, voiceRecorderController, avatarProvider,
-                placesRepository, placeItemFactory, speechController);
+        if (scope == null) openScope();
+        return createRootScreen();
+    }
+
+    private void openScope() {
+        int account = pickAccount(UserConfig.selectedAccount, activatedAccounts());
+        scope = account != NO_ACCOUNT ? new AccountScope(account) : null;
+    }
+
+    private Screen createRootScreen() {
+        return scope != null ? scope.createScreen() : new AutoSignedOutScreen(getCarContext(), this::scheduleCheck);
+    }
+
+    @Override
+    public void didReceivedNotification(int id, int account, Object... args) {
+        // Sign-out is still running its other observers, and sign-in may not have saved the user.
+        scheduleCheck();
+    }
+
+    private void scheduleCheck() {
+        AndroidUtilities.cancelRunOnUIThread(checkAccount);
+        AndroidUtilities.runOnUIThread(checkAccount);
+    }
+
+    private void checkAccount() {
+        if (getLifecycle().getCurrentState() == Lifecycle.State.DESTROYED) return;
+        boolean valid = scope != null && UserConfig.getInstance(scope.account).isClientActivated();
+        if (valid || scope == null && pickAccount(UserConfig.selectedAccount, activatedAccounts()) == NO_ACCOUNT) return;
+        AccountScope previous = scope;
+        openScope();
+        ScreenManager manager = getCarContext().getCarService(ScreenManager.class);
+        manager.popToRoot();
+        Screen oldRoot = manager.getTop();
+        manager.push(createRootScreen());
+        manager.remove(oldRoot);
+        if (previous != null) previous.destroy();
+    }
+
+    private static boolean[] activatedAccounts() {
+        boolean[] activated = new boolean[UserConfig.MAX_ACCOUNT_COUNT];
+        for (int account = 0; account < activated.length; account++) {
+            activated[account] = UserConfig.getInstance(account).isClientActivated();
+        }
+        return activated;
+    }
+
+    /** The selected account if it is signed in, else the first one that is. */
+    static int pickAccount(int selected, boolean[] activated) {
+        if (selected >= 0 && selected < activated.length && activated[selected]) return selected;
+        for (int account = 0; account < activated.length; account++) {
+            if (activated[account]) return account;
+        }
+        return NO_ACCOUNT;
     }
 }
