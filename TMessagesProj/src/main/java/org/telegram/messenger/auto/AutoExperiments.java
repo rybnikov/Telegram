@@ -20,7 +20,6 @@ public final class AutoExperiments {
     public static final String[] VOICE_MIMES = {"audio/ogg", "audio/opus", "audio/mpeg"};
     public static final String[] ROUND_MIMES = {"audio/mp4", "video/mp4", "audio/aac"};
     public static final String[] MEDIA_BODIES = {"label", "empty"};
-    public static final String[] CARD_BUTTONS = {"listen", "voice"};
     public static final String[] MESSAGE_LIMITS = {"all", "5"};
     public static final String[] LAYOUTS = {"conversation", "item per message"};
 
@@ -33,8 +32,6 @@ public final class AutoExperiments {
     public static String voiceMime() { return VOICE_MIMES[get("voiceMime", 0, VOICE_MIMES.length)]; }
     public static String roundMime() { return ROUND_MIMES[get("roundMime", 0, ROUND_MIMES.length)]; }
     public static boolean emptyMediaBody() { return get("mediaBody", 0, MEDIA_BODIES.length) == 1; }
-    public static boolean downloadMissing() { return get("download", 1, 2) == 1; }
-    public static boolean voiceButton() { return get("cardButton", 0, CARD_BUTTONS.length) == 1; }
     public static boolean fiveMessages() { return get("msgLimit", 1, MESSAGE_LIMITS.length) == 1; }
     public static boolean itemPerMessage() { return get("layout", 0, LAYOUTS.length) == 1; }
 
@@ -45,8 +42,6 @@ public final class AutoExperiments {
                 "Voice mime: " + voiceMime(),
                 "Round mime: " + roundMime(),
                 "Media body: " + MEDIA_BODIES[get("mediaBody", 0, MEDIA_BODIES.length)],
-                "Download missing media: " + (downloadMissing() ? "on" : "off"),
-                "Card button: " + CARD_BUTTONS[get("cardButton", 0, CARD_BUTTONS.length)],
                 "Messages per chat: " + MESSAGE_LIMITS[get("msgLimit", 1, MESSAGE_LIMITS.length)],
                 "Layout: " + LAYOUTS[get("layout", 0, LAYOUTS.length)],
         };
@@ -59,10 +54,8 @@ public final class AutoExperiments {
             case 1: next("voiceMime", 0, VOICE_MIMES.length); break;
             case 2: next("roundMime", 0, ROUND_MIMES.length); break;
             case 3: next("mediaBody", 0, MEDIA_BODIES.length); break;
-            case 4: next("download", 1, 2); break;
-            case 5: next("cardButton", 0, CARD_BUTTONS.length); break;
-            case 6: next("msgLimit", 1, MESSAGE_LIMITS.length); break;
-            case 7: next("layout", 0, LAYOUTS.length); break;
+            case 4: next("msgLimit", 1, MESSAGE_LIMITS.length); break;
+            case 5: next("layout", 0, LAYOUTS.length); break;
             default: break;
         }
     }

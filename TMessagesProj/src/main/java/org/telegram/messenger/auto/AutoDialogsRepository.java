@@ -241,7 +241,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.fileLoaded) {
             String name = args.length > 0 && args[0] instanceof String ? (String) args[0] : null;
-            if (name != null && (avatarProvider.onFileLoaded(name) | messagePreviewRepository.onFileLoaded(name))) {
+            if (name != null && avatarProvider.onFileLoaded(name)) {
                 metadataVersion++;
                 scheduleRebuild(250L);
             }
@@ -562,8 +562,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     @NonNull
     private ArrayList<TLRPC.Dialog> getUnreadDialogs(@NonNull MessagesController messagesController,
                                                      @NonNull ArrayList<TLRPC.Dialog> dialogs) {
-        ArrayList<TLRPC.Dialog> userDialogs = new ArrayList<>();
-        ArrayList<TLRPC.Dialog> groupDialogs = new ArrayList<>();
+        ArrayList<TLRPC.Dialog> result = new ArrayList<>();
         for (int i = 0; i < dialogs.size(); i++) {
             TLRPC.Dialog dialog = dialogs.get(i);
             if (!isSupportedDriverDialog(dialog) || !isWritableDialog(messagesController, dialog) || !isUnreadDialog(messagesController, dialog)) {
@@ -572,17 +571,10 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             if (isBotDialog(messagesController, dialog)) {
                 continue;
             }
-            if (DialogObject.isUserDialog(dialog.id)) {
-                userDialogs.add(dialog);
-            } else {
-                groupDialogs.add(dialog);
-            }
+            result.add(dialog);
         }
-        sortUserDialogs(userDialogs);
-        sortGroupDialogs(messagesController, groupDialogs);
-        ArrayList<TLRPC.Dialog> result = new ArrayList<>(userDialogs.size() + groupDialogs.size());
-        result.addAll(userDialogs);
-        result.addAll(groupDialogs);
+        // Private chats and groups together: what arrived last is on top.
+        sortByDate(result);
         return result;
     }
 
@@ -609,7 +601,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
                 groupDialogs.add(dialog);
             }
         }
-        sortUserDialogs(userDialogs);
+        sortByDate(userDialogs);
         sortGroupDialogs(messagesController, groupDialogs);
         ArrayList<TLRPC.Dialog> result = new ArrayList<>(userDialogs.size() + groupDialogs.size());
         result.addAll(userDialogs);
@@ -633,8 +625,8 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
                 readBots.add(dialog);
             }
         }
-        sortUserDialogs(unreadBots);
-        sortUserDialogs(readBots);
+        sortByDate(unreadBots);
+        sortByDate(readBots);
         ArrayList<TLRPC.Dialog> result = new ArrayList<>(unreadBots.size() + readBots.size());
         result.addAll(unreadBots);
         result.addAll(readBots);
@@ -699,7 +691,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         return false;
     }
 
-    private void sortUserDialogs(@NonNull ArrayList<TLRPC.Dialog> dialogs) {
+    static void sortByDate(@NonNull ArrayList<TLRPC.Dialog> dialogs) {
         dialogs.sort((first, second) -> {
             int firstDate = first != null ? first.last_message_date : 0;
             int secondDate = second != null ? second.last_message_date : 0;

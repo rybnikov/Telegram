@@ -21,11 +21,12 @@ import androidx.core.graphics.drawable.IconCompat;
 import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BuildVars;
+import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
-import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
@@ -86,22 +87,19 @@ final class AutoConversationItemFactory {
     private final AutoDialogPreviewFormatter previewFormatter = new AutoDialogPreviewFormatter();
     private final AutoMessagePreviewRepository messagePreviewRepository;
     private final AutoVoiceRecorderController voiceRecorderController;
-    private final AutoUnreadPlaybackController playbackController;
 
     AutoConversationItemFactory(@NonNull CarContext carContext,
                                 int currentAccount,
                                 @NonNull AccountInstance accountInstance,
                                 @NonNull AutoAvatarProvider avatarProvider,
                                 @NonNull AutoMessagePreviewRepository messagePreviewRepository,
-                                @NonNull AutoVoiceRecorderController voiceRecorderController,
-                                @NonNull AutoUnreadPlaybackController playbackController) {
+                                @NonNull AutoVoiceRecorderController voiceRecorderController) {
         this.carContext = carContext;
         this.currentAccount = currentAccount;
         this.accountInstance = accountInstance;
         this.avatarProvider = avatarProvider;
         this.messagePreviewRepository = messagePreviewRepository;
         this.voiceRecorderController = voiceRecorderController;
-        this.playbackController = playbackController;
     }
 
     ItemList buildItemList(@NonNull Screen screen,
@@ -184,17 +182,8 @@ final class AutoConversationItemFactory {
         return listBuilder.build();
     }
 
-    void addPlaybackListener(@NonNull AutoUnreadPlaybackController.Listener listener) {
-        playbackController.addListener(listener);
-    }
-
-    void removePlaybackListener(@NonNull AutoUnreadPlaybackController.Listener listener) {
-        playbackController.removeListener(listener);
-    }
-
     long getVoiceSignature() {
-        long voice = voiceRecorderController.getState().ordinal() * 31L + voiceRecorderController.getActiveDialogId();
-        return voice * 31L + playbackController.getSignature();
+        return voiceRecorderController.getState().ordinal() * 31L + voiceRecorderController.getActiveDialogId();
     }
 
     /**
@@ -255,7 +244,7 @@ final class AutoConversationItemFactory {
         if (avatar != null) {
             builder.setIcon(avatar);
         }
-        addPrimaryAction(screen, builder, dialog);
+        addPrimaryAction(builder, dialogId);
         return builder.build();
     }
 
@@ -515,26 +504,16 @@ final class AutoConversationItemFactory {
         return ids;
     }
 
-    /** Hands a local voice or round file to the host; starts a download when it is not on the phone yet. */
+    /** Hands a voice or round message to the host, which reads the body instead when it has no audio. */
     private boolean attachMedia(@NonNull CarMessage.Builder builder, @NonNull MessageObject messageObject) {
         try {
-            java.io.File file = AutoMediaSource.localFile(messageObject);
-            TLRPC.Document document = messageObject.getDocument();
-            if (document == null) return false;
-            if (file == null) {
-                if (AutoExperiments.downloadMissing()) {
-                    messagePreviewRepository.awaitMedia(FileLoader.getAttachFileName(document));
-                    AutoMediaSource.download(messageObject);
-                }
-                return false;
-            }
-            Uri uri = androidx.core.content.FileProvider.getUriForFile(carContext,
-                    org.telegram.messenger.ApplicationLoader.getApplicationId() + ".provider", file);
-            // The bound host reads the file (Nagram does the same); Assistant may play it too.
+            Uri uri = AutoMediaProvider.publish(messageObject);
+            if (uri == null) return false;
             String hostPackage = carContext.getHostInfo() != null ? carContext.getHostInfo().getPackageName() : null;
             if (hostPackage != null) {
                 carContext.grantUriPermission(hostPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
+            // The host passes the address on to Google Assistant, which does the playing.
             carContext.grantUriPermission("com.google.android.projection.gearhead", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             carContext.grantUriPermission("com.google.android.googlequicksearchbox", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             String mime = messageObject.isVoice() ? AutoExperiments.voiceMime() : AutoExperiments.roundMime();
@@ -595,68 +574,40 @@ final class AutoConversationItemFactory {
         return new Person.Builder().setName("Unknown").setKey("unknown_0").build();
     }
 
-    private void addPrimaryAction(Screen screen, ConversationItem.Builder builder, TLRPC.Dialog dialog) {
-        // Listen always owns the card's single custom action: unread messages when there are
-        // any, otherwise the last few. Recording lives in the compose flow.
-        if (AutoExperiments.voiceButton()) {
-            addVoiceAction(builder, dialog.id);
-        } else {
-            addListenAction(builder, dialog);
+    /** The microphone. Messages, voice and round ones included, are played by the host's Play aloud. */
+    private void addPrimaryAction(ConversationItem.Builder builder, long dialogId) {
+        if (voiceRecorderController.isRecordingForDialog(dialogId) || canSendVoice(dialogId)) {
+            addVoiceAction(builder, dialogId);
         }
+    }
+
+    private boolean canSendVoice(long dialogId) {
+        MessagesController controller = accountInstance.getMessagesController();
+        if (DialogObject.isChatDialog(dialogId)) {
+            return canSendVoice(dialogId, controller.getChat(-dialogId), null);
+        }
+        return canSendVoice(dialogId, null, controller.getUserFull(dialogId));
+    }
+
+    /** {@code userFull} is null until the profile is loaded; the server has the last word then. */
+    static boolean canSendVoice(long dialogId, TLRPC.Chat chat, TLRPC.UserFull userFull) {
+        if (DialogObject.isChatDialog(dialogId)) {
+            return chat != null && ChatObject.canSendVoice(chat);
+        }
+        return !UserObject.isService(dialogId) && !UserObject.isReplyUser(dialogId)
+                && (userFull == null || !userFull.voice_messages_forbidden);
     }
 
     private void addVoiceAction(ConversationItem.Builder builder, long dialogId) {
-        String title = voiceRecorderController.isRecordingForDialog(dialogId) ? "Stop" : "Voice";
+        boolean recording = voiceRecorderController.isRecordingForDialog(dialogId);
         CarIcon micIcon = new CarIcon.Builder(
-                IconCompat.createWithResource(carContext, android.R.drawable.ic_btn_speak_now))
+                IconCompat.createWithResource(carContext, recording ? R.drawable.auto_voice_stop : R.drawable.auto_voice_mic))
                 .build();
         builder.addAction(new Action.Builder()
-                .setTitle(title)
+                .setTitle(recording ? "Stop" : "Voice")
                 .setIcon(micIcon)
                 .setOnClickListener(() -> voiceRecorderController.toggleRecording(dialogId))
                 .build());
-    }
-
-    private void addListenAction(ConversationItem.Builder builder, TLRPC.Dialog dialog) {
-        final long dialogId = dialog.id;
-        boolean playing = playbackController.isPlaying(dialogId);
-        CarIcon icon = new CarIcon.Builder(IconCompat.createWithResource(carContext,
-                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play))
-                .build();
-        builder.addAction(new Action.Builder()
-                .setTitle(playing ? "Stop" : "Listen")
-                .setIcon(icon)
-                .setOnClickListener(() -> playbackController.toggle(
-                        dialogId, dialog.top_message, DialogObject.isChatDialog(dialogId), buildPlaybackEntries(dialog)))
-                .build());
-    }
-
-    @NonNull
-    private List<AutoPlaybackQueue.Entry> buildPlaybackEntries(@NonNull TLRPC.Dialog dialog) {
-        MessagesController messagesController = accountInstance.getMessagesController();
-        ArrayList<MessageObject> sourceMessages = resolveSourceMessages(messagesController, dialog);
-        if (sourceMessages == null || sourceMessages.isEmpty()) {
-            return Collections.emptyList();
-        }
-        AutoConversationUnreadState unreadState = new AutoConversationUnreadState(
-                dialog.unread_count, resolveReadInboxMaxId(messagesController, dialog));
-        ArrayList<AutoPlaybackQueue.Entry> entries = new ArrayList<>(sourceMessages.size());
-        for (int i = 0; i < sourceMessages.size(); i++) {
-            MessageObject messageObject = sourceMessages.get(i);
-            if (messageObject == null || messageObject.messageOwner == null) {
-                continue;
-            }
-            String senderName;
-            if (messageObject.isOut()) {
-                senderName = "You";
-            } else {
-                CharSequence name = buildSenderPerson(messagesController, messageObject).getName();
-                senderName = name != null ? name.toString() : null;
-            }
-            entries.add(AutoUnreadPlaybackController.entryOf(
-                    messageObject, isUnreadCandidate(messageObject, unreadState), senderName));
-        }
-        return entries;
     }
 
     private void sendReply(long dialogId, int maxId, String text, Runnable onSent) {

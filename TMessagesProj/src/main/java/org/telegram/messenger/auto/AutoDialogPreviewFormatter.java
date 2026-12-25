@@ -59,7 +59,7 @@ final class AutoDialogPreviewFormatter {
     static String timedLabel(@NonNull String type, int durationSeconds, @Nullable String caption) {
         StringBuilder builder = new StringBuilder(type);
         if (durationSeconds > 0) {
-            builder.append(", ").append(AutoPlaybackQueue.formatDuration(durationSeconds));
+            builder.append(", ").append(String.format(java.util.Locale.ROOT, "%d:%02d", durationSeconds / 60, durationSeconds % 60));
         }
         if (!TextUtils.isEmpty(caption)) {
             builder.append(". ").append(caption);

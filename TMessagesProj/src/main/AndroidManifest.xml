@@ -651,6 +651,12 @@
         </provider>
 
         <provider
+            android:authorities="${applicationId}.auto_media"
+            android:name=".auto.AutoMediaProvider"
+            android:exported="false"
+            android:grantUriPermissions="true"/>
+
+        <provider
             android:authorities="${applicationId}.notification_image_provider"
             android:name=".NotificationImageProvider"
             android:exported="false"

@@ -32,7 +32,6 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
         final AutoDialogsRepository dialogsRepository;
         final AutoVoiceRecorderController voiceRecorderController;
         final AutoSpeechController speechController;
-        final AutoUnreadPlaybackController playbackController;
         final AutoPlacesRepository placesRepository;
         final AutoPlaceItemFactory placeItemFactory;
         final AutoConversationItemFactory conversationItemFactory;
@@ -50,14 +49,12 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
             messagePreviewRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
             voiceRecorderController = new AutoVoiceRecorderController(getCarContext(), account);
             speechController = new AutoSpeechController(getCarContext(), voiceRecorderController);
-            playbackController = new AutoUnreadPlaybackController(
-                    getCarContext(), accountInstance, speechController, voiceRecorderController);
             placesRepository = new AutoPlacesRepository(account, accountInstance, avatarProvider,
                     new PlaceDetailsResolver(getCarContext().getApplicationContext(), account));
             placeItemFactory = new AutoPlaceItemFactory(getCarContext(), avatarProvider);
             conversationItemFactory = new AutoConversationItemFactory(
                     getCarContext(), account, accountInstance, avatarProvider,
-                    messagePreviewRepository, voiceRecorderController, playbackController);
+                    messagePreviewRepository, voiceRecorderController);
             connectionLease.acquire();
             dialogsRepository.start();
             placesRepository.start();
@@ -70,7 +67,6 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
         }
 
         void destroy() {
-            playbackController.destroy();
             voiceRecorderController.destroy();
             speechController.destroy();
             placesRepository.destroy();
@@ -143,7 +139,6 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
         if (active == emergencyMode) return;
         emergencyMode = active;
         if (!active) return;
-        scope.playbackController.stop();
         scope.speechController.stop();
         if (getLifecycle().getCurrentState() != Lifecycle.State.DESTROYED) {
             getCarContext().getCarService(ScreenManager.class).popToRoot();
