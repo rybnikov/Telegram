@@ -45,6 +45,7 @@ final class AutoMessagePreviewRepository {
     private final LongSparseArray<Projection> projectionsByDialogId = new LongSparseArray<>();
     private final LongSparseArray<Boolean> inFlightByDialogId = new LongSparseArray<>();
     private final LongSparseArray<Boolean> staleByDialogId = new LongSparseArray<>();
+    private final LongSparseArray<Integer> requestedTopByDialogId = new LongSparseArray<>();
     private Runnable onStateChanged;
     private long version;
 
@@ -77,15 +78,20 @@ final class AutoMessagePreviewRepository {
     }
 
     void requestIfVisible(long dialogId) {
-        Projection currentProjection = projectionsByDialogId.get(dialogId);
-        if (currentProjection != null
-                && currentProjection != Projection.EMPTY
-                && !staleByDialogId.get(dialogId, false)) {
+        // An empty result counts as loaded: asking again on every rebuild, which each answer
+        // triggers, was an endless loop for a chat without stored messages.
+        // Only visible chats are invalidated by events, so a chat that rises from below the fold
+        // is recognized by its new top message.
+        TLRPC.Dialog dialog = accountInstance.getMessagesController().dialogs_dict.get(dialogId);
+        int topMessage = dialog != null ? dialog.top_message : 0;
+        boolean sameTop = requestedTopByDialogId.get(dialogId, 0) == topMessage;
+        if (sameTop && projectionsByDialogId.indexOfKey(dialogId) >= 0 && !staleByDialogId.get(dialogId, false)) {
             return;
         }
-        if (inFlightByDialogId.get(dialogId, false)) {
+        if (sameTop && inFlightByDialogId.get(dialogId, false)) {
             return;
         }
+        requestedTopByDialogId.put(dialogId, topMessage);
         inFlightByDialogId.put(dialogId, true);
         accountInstance.getMessagesStorage().getStorageQueue().postRunnable(() -> {
             ArrayList<MessageObject> messages = new ArrayList<>();
@@ -118,9 +124,10 @@ final class AutoMessagePreviewRepository {
             AndroidUtilities.runOnUIThread(() -> {
                 inFlightByDialogId.remove(dialogId);
                 staleByDialogId.remove(dialogId);
+                boolean changed = getDialogSignature(dialogId) != projection.signature;
                 projectionsByDialogId.put(dialogId, projection);
                 version++;
-                if (onStateChanged != null) {
+                if (changed && onStateChanged != null) {
                     onStateChanged.run();
                 }
             });
@@ -150,6 +157,7 @@ final class AutoMessagePreviewRepository {
         projectionsByDialogId.clear();
         inFlightByDialogId.clear();
         staleByDialogId.clear();
+        requestedTopByDialogId.clear();
         version++;
     }
 

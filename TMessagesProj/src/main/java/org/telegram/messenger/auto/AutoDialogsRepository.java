@@ -105,6 +105,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final HashMap<String, SectionState> sectionStates = new HashMap<>();
     private final Runnable rebuildRunnable = this::rebuildSnapshots;
+    private final Runnable peersListener = this::onPeersLoaded;
 
     private boolean started;
     private int metadataVersion;
@@ -135,6 +136,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             return;
         }
         started = true;
+        avatarProvider.addPeerListener(peersListener);
         NotificationCenter notificationCenter = NotificationCenter.getInstance(currentAccount);
         notificationCenter.addObserver(this, NotificationCenter.dialogsNeedReload);
         notificationCenter.addObserver(this, NotificationCenter.updateInterfaces);
@@ -154,6 +156,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             return;
         }
         started = false;
+        avatarProvider.removePeerListener(peersListener);
         handler.removeCallbacksAndMessages(null);
         NotificationCenter notificationCenter = NotificationCenter.getInstance(currentAccount);
         notificationCenter.removeObserver(this, NotificationCenter.dialogsNeedReload);
@@ -379,6 +382,11 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         if (id == NotificationCenter.dialogsNeedReload) {
             scheduleRebuild(250L);
         }
+    }
+
+    private void onPeersLoaded() {
+        metadataVersion++;
+        scheduleRebuild(0L);
     }
 
     void scheduleRebuild(long delayMs) {

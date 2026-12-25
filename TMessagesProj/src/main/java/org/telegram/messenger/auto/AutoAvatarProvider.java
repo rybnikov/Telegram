@@ -15,6 +15,7 @@ import androidx.core.app.Person;
 import androidx.core.graphics.drawable.IconCompat;
 
 import org.telegram.messenger.AccountInstance;
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
@@ -25,6 +26,9 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.AvatarDrawable;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 final class AutoAvatarProvider {
 
@@ -37,6 +41,11 @@ final class AutoAvatarProvider {
     private final LongSparseArray<CarIcon> rowAvatarCache = new LongSparseArray<>();
     private final LongSparseArray<IconCompat> senderIconCache = new LongSparseArray<>();
     private final LongSparseArray<String> nameCache = new LongSparseArray<>();
+    private final CopyOnWriteArrayList<Runnable> peerListeners = new CopyOnWriteArrayList<>();
+    // Peers being read from storage, and peers storage does not have. UI thread only.
+    private final HashSet<Long> loadingPeers = new HashSet<>();
+    private final HashSet<Long> absentPeers = new HashSet<>();
+    private boolean peerLoadScheduled;
     private Person cachedSelfPerson;
 
     AutoAvatarProvider(int currentAccount, @NonNull AccountInstance accountInstance) {
@@ -44,8 +53,18 @@ final class AutoAvatarProvider {
         this.accountInstance = accountInstance;
     }
 
+    /** Called on the UI thread when peers that had no name or picture yet were read from storage. */
+    void addPeerListener(@NonNull Runnable listener) {
+        peerListeners.addIfAbsent(listener);
+    }
+
+    void removePeerListener(@NonNull Runnable listener) {
+        peerListeners.remove(listener);
+    }
+
     void clearNames() {
         nameCache.clear();
+        absentPeers.clear();
     }
 
     void clearAvatars() {
@@ -67,7 +86,9 @@ final class AutoAvatarProvider {
         }
         TLObject dialogObject = loadDialogObject(dialogId);
         String title = dialogObject != null ? DialogObject.getDialogTitle(dialogObject) : accountInstance.getMessagesController().getPeerName(dialogId);
-        nameCache.put(dialogId, TextUtils.isEmpty(title) ? NAME_NOT_FOUND : title);
+        if (!loadingPeers.contains(dialogId)) {
+            nameCache.put(dialogId, TextUtils.isEmpty(title) ? NAME_NOT_FOUND : title);
+        }
         return TextUtils.isEmpty(title) ? null : title;
     }
 
@@ -216,24 +237,66 @@ final class AutoAvatarProvider {
         if (DialogObject.isUserDialog(dialogId)) {
             TLRPC.User user = accountInstance.getMessagesController().getUser(dialogId);
             if (user == null) {
-                user = accountInstance.getMessagesStorage().getUserSync(dialogId);
-                if (user != null) {
-                    accountInstance.getMessagesController().putUser(user, true);
-                }
+                requestPeer(dialogId);
             }
             return user;
         }
         if (DialogObject.isChatDialog(dialogId)) {
             TLRPC.Chat chat = accountInstance.getMessagesController().getChat(-dialogId);
             if (chat == null) {
-                chat = accountInstance.getMessagesStorage().getChatSync(-dialogId);
-                if (chat != null) {
-                    accountInstance.getMessagesController().putChat(chat, true);
-                }
+                requestPeer(dialogId);
             }
             return chat;
         }
         return null;
+    }
+
+    /**
+     * Templates are built on the UI thread, which must not wait for the storage queue: a long
+     * write there froze the car screen. The peer is read in the background, one query for all
+     * peers asked for in the same pass.
+     */
+    private void requestPeer(long dialogId) {
+        if (dialogId == 0 || absentPeers.contains(dialogId) || !loadingPeers.add(dialogId) || peerLoadScheduled) {
+            return;
+        }
+        peerLoadScheduled = true;
+        AndroidUtilities.runOnUIThread(this::loadRequestedPeers);
+    }
+
+    private void loadRequestedPeers() {
+        peerLoadScheduled = false;
+        ArrayList<Long> userIds = new ArrayList<>();
+        ArrayList<Long> chatIds = new ArrayList<>();
+        ArrayList<Long> requested = new ArrayList<>(loadingPeers);
+        for (long id : requested) {
+            if (id > 0) userIds.add(id);
+            else chatIds.add(-id);
+        }
+        accountInstance.getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            ArrayList<TLRPC.User> users = userIds.isEmpty()
+                    ? new ArrayList<>() : accountInstance.getMessagesStorage().getUsers(userIds);
+            ArrayList<TLRPC.Chat> chats = chatIds.isEmpty()
+                    ? new ArrayList<>() : accountInstance.getMessagesStorage().getChats(chatIds);
+            AndroidUtilities.runOnUIThread(() -> onPeersLoaded(requested, users, chats));
+        });
+    }
+
+    private void onPeersLoaded(ArrayList<Long> requested, ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats) {
+        loadingPeers.removeAll(requested);
+        absentPeers.addAll(requested);
+        for (TLRPC.User user : users) {
+            accountInstance.getMessagesController().putUser(user, true);
+            absentPeers.remove(user.id);
+        }
+        for (TLRPC.Chat chat : chats) {
+            accountInstance.getMessagesController().putChat(chat, true);
+            absentPeers.remove(-chat.id);
+        }
+        if (users.isEmpty() && chats.isEmpty()) {
+            return;
+        }
+        for (Runnable listener : peerListeners) listener.run();
     }
 
     private static TLRPC.FileLocation extractPhoto(TLObject dialogObject) {

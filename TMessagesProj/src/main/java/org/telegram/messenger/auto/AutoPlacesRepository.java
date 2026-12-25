@@ -92,6 +92,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
     private final AutoPlacesHistory[] globalStreams = newStreams();
     private final Runnable debouncedRefresh = this::reload;
     private final Runnable globalResume = this::resumeGlobal;
+    private final Runnable peersListener = this::onPeersLoaded;
     private Snapshot snapshot = new Snapshot(Collections.emptyList(), true, 1);
     private volatile boolean started;
     private volatile int historyGeneration;
@@ -124,6 +125,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
     void start() {
         if (started) return;
         started = true;
+        avatarProvider.addPeerListener(peersListener);
         NotificationCenter center = NotificationCenter.getInstance(account);
         for (int event : EVENTS) center.addObserver(this, event);
         int token = ++generation;
@@ -346,6 +348,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
     void destroy() {
         if (!started) return;
         started = false;
+        avatarProvider.removePeerListener(peersListener);
         generation++;
         AndroidUtilities.cancelRunOnUIThread(debouncedRefresh);
         resetGlobalSearch();
@@ -439,6 +442,10 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
             }
         }
         scheduleRefresh();
+    }
+
+    private void onPeersLoaded() {
+        if (started && networkActive) scheduleRefresh();
     }
 
     private void reload() {

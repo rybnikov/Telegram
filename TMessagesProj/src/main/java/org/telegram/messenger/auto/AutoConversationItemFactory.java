@@ -487,13 +487,9 @@ final class AutoConversationItemFactory {
             if (cachedTopMessage != null) {
                 sourceMessages = new ArrayList<>(1);
                 sourceMessages.add(cachedTopMessage);
-            } else {
-                TLRPC.Message storedMessage = accountInstance.getMessagesStorage().getMessage(dialog.id, dialog.top_message);
-                if (storedMessage != null) {
-                    sourceMessages = new ArrayList<>(1);
-                    sourceMessages.add(new MessageObject(currentAccount, storedMessage, false, false));
-                }
             }
+            // Not read from storage here (UI thread): the preview repository is already loading
+            // this chat and rebuilds the list when it is done.
         }
         return sourceMessages;
     }
