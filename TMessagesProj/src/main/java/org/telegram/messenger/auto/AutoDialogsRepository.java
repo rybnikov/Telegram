@@ -2,6 +2,7 @@ package org.telegram.messenger.auto;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -14,6 +15,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.duress.EmergencyPasscode;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayList;
@@ -27,20 +29,14 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     private static final int PREFETCH_DIALOG_COUNT = 30;
     private static final int DEFAULT_SECTION_PAGE_SIZE = 6;
     private static final int DEFAULT_CHANNELS_PAGE_SIZE = 30;
-    private static final int DEFAULT_FILTER_PAGE_SIZE = 30;
-    private static final int SECTION_PAGE_INCREMENT = 6;
-    private static final int FILTER_PAGE_INCREMENT = 30;
 
-    private static final String LIST_KEY_MAIN = "main";
     private static final String LIST_KEY_UNREAD = "section:unread";
     private static final String LIST_KEY_PINNED = "section:pinned";
     private static final String LIST_KEY_CHANNELS = "section:channels";
     private static final String LIST_KEY_BOTS = "section:bots";
-    private static final String LIST_KEY_FILTER_PREFIX = "filter:";
 
     enum EventType {
         VISIBLE_MODEL_CHANGED,
-        TABS_CHANGED,
         LOADING_STATE_CHANGED
     }
 
@@ -68,16 +64,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         }
     }
 
-    static final class FilterTabSnapshot {
-        final int filterIndex;
-        final String title;
-
-        FilterTabSnapshot(int filterIndex, @NonNull String title) {
-            this.filterIndex = filterIndex;
-            this.title = title;
-        }
-    }
-
     private static final class SectionState {
         final String key;
         boolean loading = true;
@@ -99,7 +85,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     private final int currentAccount;
     private final AccountInstance accountInstance;
     private final AutoAvatarProvider avatarProvider;
-    private final AutoGeoRepository geoRepository;
     private final AutoMessagePreviewRepository messagePreviewRepository;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -109,11 +94,8 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
 
     private boolean started;
     private int metadataVersion;
-    private int geoVersion;
-    private long tabsVersion;
-    private ArrayList<FilterTabSnapshot> filterTabs = new ArrayList<>();
+    private long rebuildAt;
 
-    private AutoListSnapshot mainSnapshot = new AutoListSnapshot(true, Collections.emptyList(), false, 0, 1L);
     private AutoListSnapshot unreadSnapshot = new AutoListSnapshot(true, Collections.emptyList(), false, 0, 1L);
     private AutoListSnapshot pinnedSnapshot = new AutoListSnapshot(true, Collections.emptyList(), false, 0, 1L);
     private AutoListSnapshot channelsSnapshot = new AutoListSnapshot(true, Collections.emptyList(), false, 0, 1L);
@@ -122,12 +104,10 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     AutoDialogsRepository(int currentAccount,
                           @NonNull AccountInstance accountInstance,
                           @NonNull AutoAvatarProvider avatarProvider,
-                          @NonNull AutoGeoRepository geoRepository,
                           @NonNull AutoMessagePreviewRepository messagePreviewRepository) {
         this.currentAccount = currentAccount;
         this.accountInstance = accountInstance;
         this.avatarProvider = avatarProvider;
-        this.geoRepository = geoRepository;
         this.messagePreviewRepository = messagePreviewRepository;
     }
 
@@ -142,6 +122,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         notificationCenter.addObserver(this, NotificationCenter.updateInterfaces);
         notificationCenter.addObserver(this, NotificationCenter.messagesDidLoad);
         notificationCenter.addObserver(this, NotificationCenter.didUpdateConnectionState);
+        notificationCenter.addObserver(this, NotificationCenter.fileLoaded);
 
         MessagesController messagesController = accountInstance.getMessagesController();
         messagesController.loadGlobalNotificationsSettings();
@@ -163,6 +144,7 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         notificationCenter.removeObserver(this, NotificationCenter.updateInterfaces);
         notificationCenter.removeObserver(this, NotificationCenter.messagesDidLoad);
         notificationCenter.removeObserver(this, NotificationCenter.didUpdateConnectionState);
+        notificationCenter.removeObserver(this, NotificationCenter.fileLoaded);
         listeners.clear();
         sectionStates.clear();
     }
@@ -173,15 +155,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
 
     void removeListener(@NonNull Listener listener) {
         listeners.remove(listener);
-    }
-
-    @NonNull
-    AccountInstance getAccountInstance() {
-        return accountInstance;
-    }
-
-    AutoListSnapshot getMainSnapshot() {
-        return mainSnapshot;
     }
 
     AutoListSnapshot getUnreadSnapshot() {
@@ -198,10 +171,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
 
     AutoListSnapshot getBotsSnapshot() {
         return botsSnapshot;
-    }
-
-    AutoListSnapshot getFilterSnapshot(int filterIndex) {
-        return getOrCreateSectionState(getFilterListKey(filterIndex)).snapshot;
     }
 
     AutoListSnapshot getPageSnapshot(@NonNull String listKey, int offset, int pageSize) {
@@ -222,14 +191,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         return new AutoListSnapshot(state.loading, dialogs, remainingCount > 0, remainingCount, version);
     }
 
-    List<FilterTabSnapshot> getFilterTabs() {
-        return new ArrayList<>(filterTabs);
-    }
-
-    long getTabsVersion() {
-        return tabsVersion;
-    }
-
     void onVisibleRangeChanged(@NonNull String listKey, int startIndex, int endIndex) {
         SectionState state = getOrCreateSectionState(listKey);
         state.visibleStart = startIndex;
@@ -243,21 +204,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         state.visibleStart = -1;
         state.visibleEnd = -1;
         state.visibleDialogIds.clear();
-    }
-
-    void loadMore(@NonNull String listKey) {
-        SectionState state = getOrCreateSectionState(listKey);
-        int previousPageSize = state.pageSize;
-        long previousVersion = state.snapshot.viewModelVersion;
-        state.pageSize += getPageIncrement(listKey);
-        rebuildVisibleSnapshot(state);
-        if (state.pageSize != previousPageSize && state.snapshot.viewModelVersion != previousVersion) {
-            notifyListeners(listKey, EventType.VISIBLE_MODEL_CHANGED, state.snapshot.viewModelVersion);
-        }
-    }
-
-    static String getMainListKey() {
-        return LIST_KEY_MAIN;
     }
 
     static String getUnreadListKey() {
@@ -276,10 +222,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         return LIST_KEY_BOTS;
     }
 
-    static String getFilterListKey(int filterIndex) {
-        return LIST_KEY_FILTER_PREFIX + filterIndex;
-    }
-
     @NonNull
     ArrayList<TLRPC.Dialog> getComposeTargets(int limit) {
         MessagesController messagesController = accountInstance.getMessagesController();
@@ -295,37 +237,22 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         return result;
     }
 
-    @NonNull
-    ArrayList<TLRPC.Dialog> searchTargets(@NonNull String query, int limit) {
-        String normalizedQuery = query.trim().toLowerCase();
-        ArrayList<TLRPC.Dialog> result = new ArrayList<>();
-        if (normalizedQuery.isEmpty()) {
-            return result;
-        }
-        MessagesController messagesController = accountInstance.getMessagesController();
-        ArrayList<TLRPC.Dialog> dialogs = getDialogSource(messagesController);
-        for (int i = 0; i < dialogs.size() && result.size() < limit; i++) {
-            TLRPC.Dialog dialog = dialogs.get(i);
-            if (!isSupportedDriverDialog(dialog)) {
-                continue;
-            }
-            String title = avatarProvider.resolveDialogName(dialog.id);
-            if (title == null) {
-                continue;
-            }
-            if (!title.toLowerCase().contains(normalizedQuery)) {
-                continue;
-            }
-            result.add(dialog);
-        }
-        return result;
-    }
-
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
+        if (id == NotificationCenter.fileLoaded) {
+            String name = args.length > 0 && args[0] instanceof String ? (String) args[0] : null;
+            if (name != null && (avatarProvider.onFileLoaded(name) | messagePreviewRepository.onFileLoaded(name))) {
+                metadataVersion++;
+                scheduleRebuild(250L);
+            }
+            return;
+        }
+
         if (id == NotificationCenter.didUpdateConnectionState) {
-            avatarProvider.clearAll();
-            metadataVersion++;
+            // Reported for every step of a reconnect; only the last one brings new data.
+            if (accountInstance.getConnectionsManager().getConnectionState() != ConnectionsManager.ConnectionStateConnected) {
+                return;
+            }
             MessagesController messagesController = accountInstance.getMessagesController();
             messagesController.loadDialogs(0, 0, 300, true);
             messagesController.loadDialogs(1, 0, 300, true);
@@ -346,16 +273,11 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             }
             if ((mask & (MessagesController.UPDATE_MASK_NEW_MESSAGE
                     | MessagesController.UPDATE_MASK_SEND_STATE
-                    | MessagesController.UPDATE_MASK_MESSAGE_TEXT)) != 0) {
+                    | MessagesController.UPDATE_MASK_MESSAGE_TEXT
+                    | MessagesController.UPDATE_MASK_READ_DIALOG_MESSAGE)) != 0) {
                 ArrayList<Long> visibleDialogIds = getAllVisibleDialogIds();
-                geoRepository.invalidateDialogs(visibleDialogIds);
                 messagePreviewRepository.invalidateDialogs(visibleDialogIds);
-                geoVersion++;
                 requestDialogData(visibleDialogIds);
-            } else if ((mask & MessagesController.UPDATE_MASK_READ_DIALOG_MESSAGE) != 0) {
-                ArrayList<Long> visibleDialogIds = getAllVisibleDialogIds();
-                messagePreviewRepository.invalidateDialogs(visibleDialogIds);
-                requestPreviewData(visibleDialogIds);
             }
             scheduleRebuild(250L);
             return;
@@ -364,16 +286,12 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         if (id == NotificationCenter.messagesDidLoad) {
             long dialogId = args.length > 0 && args[0] instanceof Long ? (Long) args[0] : 0L;
             if (dialogId != 0L) {
-                geoRepository.invalidateDialog(dialogId);
                 messagePreviewRepository.invalidateDialog(dialogId);
                 requestDialogData(Collections.singletonList(dialogId));
-                geoVersion++;
             } else {
                 ArrayList<Long> visibleDialogIds = getAllVisibleDialogIds();
-                geoRepository.invalidateDialogs(visibleDialogIds);
                 messagePreviewRepository.invalidateDialogs(visibleDialogIds);
                 requestDialogData(visibleDialogIds);
-                geoVersion++;
             }
             scheduleRebuild(0L);
             return;
@@ -389,33 +307,39 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         scheduleRebuild(0L);
     }
 
+    /** Coalesces events; a pending earlier rebuild is never postponed by a steady stream of them. */
     void scheduleRebuild(long delayMs) {
+        if (!started) {
+            return;
+        }
+        long at = SystemClock.uptimeMillis() + delayMs;
+        if (rebuildAt != 0 && rebuildAt <= at) {
+            return;
+        }
         handler.removeCallbacks(rebuildRunnable);
-        handler.postDelayed(rebuildRunnable, delayMs);
+        rebuildAt = at;
+        handler.postAtTime(rebuildRunnable, at);
     }
 
     private void rebuildSnapshots() {
+        handler.removeCallbacks(rebuildRunnable);
+        rebuildAt = 0;
         try {
             MessagesController messagesController = accountInstance.getMessagesController();
             messagesController.sortDialogs(null);
             ArrayList<TLRPC.Dialog> mainDialogs = messagesController.getDialogs(0);
             ArrayList<TLRPC.Dialog> dialogSource = getDialogSource(messagesController);
-            boolean loading = mainDialogs == null || mainDialogs.isEmpty();
+            // An account without chats is empty, not loading.
+            boolean loading = (mainDialogs == null || mainDialogs.isEmpty())
+                    && !messagesController.isDialogsEndReached(0);
             if (loading) {
                 messagesController.loadDialogs(0, 0, 300, true);
                 messagesController.loadDialogs(1, 0, 300, true);
             }
 
-            AutoListSnapshot previousMainSnapshot = mainSnapshot;
             AutoListSnapshot previousUnreadSnapshot = unreadSnapshot;
             AutoListSnapshot previousPinnedSnapshot = pinnedSnapshot;
             AutoListSnapshot previousBotsSnapshot = botsSnapshot;
-            ArrayList<MessagesController.DialogFilter> allFilters = messagesController.getDialogFilters();
-            ArrayList<FilterTabSnapshot> newFilterTabs = new ArrayList<>();
-            long newTabsVersion = 17L;
-            HashMap<String, AutoListSnapshot> previousFilterSnapshots = new HashMap<>();
-
-            mainSnapshot = updateSectionState(getOrCreateSectionState(LIST_KEY_MAIN), mainDialogs, loading);
             unreadSnapshot = updateSectionState(
                     getOrCreateSectionState(LIST_KEY_UNREAD),
                     getUnreadDialogs(messagesController, dialogSource),
@@ -431,44 +355,9 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
                     getBotDialogs(messagesController, dialogSource),
                     loading);
 
-            ArrayList<String> activeFilterKeys = new ArrayList<>();
-            if (allFilters != null) {
-                for (int i = 0; i < allFilters.size(); i++) {
-                    MessagesController.DialogFilter filter = allFilters.get(i);
-                    if (filter == null || filter.isDefault() || "ALL_CHATS".equals(filter.name)) {
-                        continue;
-                    }
-                    String listKey = getFilterListKey(i);
-                    activeFilterKeys.add(listKey);
-                    previousFilterSnapshots.put(listKey, getOrCreateSectionState(listKey).snapshot);
-                    updateSectionState(getOrCreateSectionState(listKey), getFilteredDialogs(messagesController, filter), false);
-                    String title = TextUtils.isEmpty(filter.name) ? "Folder" : filter.name;
-                    newFilterTabs.add(new FilterTabSnapshot(i, title));
-                    newTabsVersion = newTabsVersion * 31 + i;
-                    newTabsVersion = newTabsVersion * 31 + title.hashCode();
-                }
-            }
-            trimObsoleteFilterStates(activeFilterKeys);
-
-            notifyIfChanged(LIST_KEY_MAIN, previousMainSnapshot, mainSnapshot);
             notifyIfChanged(LIST_KEY_UNREAD, previousUnreadSnapshot, unreadSnapshot);
             notifyIfChanged(LIST_KEY_PINNED, previousPinnedSnapshot, pinnedSnapshot);
             notifyIfChanged(LIST_KEY_BOTS, previousBotsSnapshot, botsSnapshot);
-            for (int i = 0; i < newFilterTabs.size(); i++) {
-                int filterIndex = newFilterTabs.get(i).filterIndex;
-                String listKey = getFilterListKey(filterIndex);
-                AutoListSnapshot previousFilterSnapshot = previousFilterSnapshots.get(listKey);
-                if (previousFilterSnapshot != null) {
-                    notifyIfChanged(listKey, previousFilterSnapshot, getFilterSnapshot(filterIndex));
-                }
-            }
-
-            boolean tabsChanged = haveTabsChanged(newFilterTabs, newTabsVersion);
-            filterTabs = newFilterTabs;
-            tabsVersion = newTabsVersion;
-            if (tabsChanged) {
-                notifyListeners(LIST_KEY_MAIN, EventType.TABS_CHANGED, mainSnapshot.viewModelVersion);
-            }
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -532,35 +421,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         return visibleDialogs;
     }
 
-    private boolean haveTabsChanged(@NonNull ArrayList<FilterTabSnapshot> newTabs, long newTabsVersion) {
-        if (newTabsVersion != tabsVersion || newTabs.size() != filterTabs.size()) {
-            return true;
-        }
-        for (int i = 0; i < newTabs.size(); i++) {
-            FilterTabSnapshot newTab = newTabs.get(i);
-            FilterTabSnapshot oldTab = filterTabs.get(i);
-            if (newTab.filterIndex != oldTab.filterIndex || !newTab.title.equals(oldTab.title)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void trimObsoleteFilterStates(@NonNull ArrayList<String> activeFilterKeys) {
-        ArrayList<String> removeKeys = new ArrayList<>();
-        for (String key : sectionStates.keySet()) {
-            if (!key.startsWith(LIST_KEY_FILTER_PREFIX)) {
-                continue;
-            }
-            if (!activeFilterKeys.contains(key)) {
-                removeKeys.add(key);
-            }
-        }
-        for (int i = 0; i < removeKeys.size(); i++) {
-            sectionStates.remove(removeKeys.get(i));
-        }
-    }
-
     @NonNull
     private SectionState getOrCreateSectionState(@NonNull String key) {
         SectionState state = sectionStates.get(key);
@@ -573,17 +433,10 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     }
 
     private int getDefaultPageSize(@NonNull String key) {
-        if (LIST_KEY_CHANNELS.equals(key) || key.startsWith(LIST_KEY_FILTER_PREFIX) || LIST_KEY_MAIN.equals(key)) {
+        if (LIST_KEY_CHANNELS.equals(key)) {
             return DEFAULT_CHANNELS_PAGE_SIZE;
         }
         return DEFAULT_SECTION_PAGE_SIZE;
-    }
-
-    private int getPageIncrement(@NonNull String key) {
-        if (LIST_KEY_CHANNELS.equals(key) || key.startsWith(LIST_KEY_FILTER_PREFIX) || LIST_KEY_MAIN.equals(key)) {
-            return FILTER_PAGE_INCREMENT;
-        }
-        return SECTION_PAGE_INCREMENT;
     }
 
     @NonNull
@@ -592,8 +445,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         if (dialogs == null || dialogs.isEmpty()) {
             return result;
         }
-        // The main and folder lists do not come from getDialogSource().
-        dialogs = withoutHidden(currentAccount, dialogs);
         for (int i = 0; i < dialogs.size(); i++) {
             TLRPC.Dialog dialog = dialogs.get(i);
             if (dialog == null || dialog.id == 0) {
@@ -611,7 +462,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
         long signature = 17L;
         signature = signature * 31 + (loading ? 1 : 0);
         signature = signature * 31 + metadataVersion;
-        signature = signature * 31 + geoVersion;
         signature = signature * 31 + (hasMore ? 1 : 0);
         signature = signature * 31 + remainingCount;
         for (int i = 0; i < dialogs.size(); i++) {
@@ -625,8 +475,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             signature = signature * 31 + dialog.last_message_date;
             String title = avatarProvider.resolveDialogName(dialog.id);
             signature = signature * 31 + (title != null ? title.hashCode() : 0);
-            AutoGeoRepository.State geoState = geoRepository.getState(dialog.id);
-            signature = signature * 31 + (geoState != null ? geoState.status.ordinal() : -1);
             signature = signature * 31 + messagePreviewRepository.getDialogSignature(dialog.id);
         }
         return signature;
@@ -683,11 +531,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
     }
 
     private void requestDialogData(@NonNull List<Long> dialogIds) {
-        requestPreviewData(dialogIds);
-        geoRepository.requestIfVisible(dialogIds);
-    }
-
-    private void requestPreviewData(@NonNull List<Long> dialogIds) {
         messagePreviewRepository.requestIfVisible(dialogIds);
     }
 
@@ -714,32 +557,6 @@ final class AutoDialogsRepository implements NotificationCenter.NotificationCent
             }
         }
         return result;
-    }
-
-    @NonNull
-    private ArrayList<TLRPC.Dialog> getFilteredDialogs(MessagesController messagesController, MessagesController.DialogFilter filter) {
-        ArrayList<TLRPC.Dialog> allDialogs = messagesController.getAllDialogs();
-        ArrayList<TLRPC.Dialog> filteredDialogs = new ArrayList<>();
-        if (allDialogs == null || allDialogs.isEmpty()) {
-            return filteredDialogs;
-        }
-        for (int i = 0; i < allDialogs.size(); i++) {
-            TLRPC.Dialog dialog = allDialogs.get(i);
-            if (!(dialog instanceof TLRPC.TL_dialog)) {
-                continue;
-            }
-            if (!filter.includesDialog(accountInstance, dialog.id, dialog)) {
-                continue;
-            }
-            if (DialogObject.isUserDialog(dialog.id)) {
-                TLRPC.User user = messagesController.getUser(dialog.id);
-                if (UserObject.isDeleted(user)) {
-                    continue;
-                }
-            }
-            filteredDialogs.add(dialog);
-        }
-        return filteredDialogs;
     }
 
     @NonNull

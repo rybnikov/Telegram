@@ -1,6 +1,5 @@
 package org.telegram.messenger.auto;
 
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.car.app.CarContext;
@@ -17,6 +16,7 @@ import androidx.lifecycle.LifecycleOwner;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.AccountInstance;
+import org.telegram.messenger.FileLog;
 
 final class AutoComposeActionScreen extends Screen {
 
@@ -98,7 +98,7 @@ final class AutoComposeActionScreen extends Screen {
     }
 
     private void toggleVoiceMessage() {
-        Log.d(TAG, "toggle voice dialog=" + dialogId
+        FileLog.d(TAG + ": toggle voice dialog=" + dialogId
                 + " state=" + voiceRecorderController.getState()
                 + " activeDialog=" + voiceRecorderController.getActiveDialogId()
                 + " stack=" + getScreenManager().getStackSize());
@@ -110,7 +110,7 @@ final class AutoComposeActionScreen extends Screen {
 
     private void handleVoiceStateChanged(@NonNull AutoVoiceRecorderController.State oldState,
                                          @NonNull AutoVoiceRecorderController.State newState) {
-        Log.d(TAG, "state dialog=" + dialogId + " " + oldState + " -> " + newState
+        FileLog.d(TAG + ": state dialog=" + dialogId + " " + oldState + " -> " + newState
                 + " stack=" + getScreenManager().getStackSize());
         if (newState == AutoVoiceRecorderController.State.ERROR) {
             voiceRecorderController.setOnRecordingSentCallback(dialogId, null);
@@ -142,12 +142,12 @@ final class AutoComposeActionScreen extends Screen {
         AndroidUtilities.runOnUIThread(() -> {
             AutoUiFeedback.showOnMainScreen("Voice message sent");
             int before = getScreenManager().getStackSize();
-            Log.d(TAG, "pop start dialog=" + dialogId + " stackBefore=" + before);
+            FileLog.d(TAG + ": pop start dialog=" + dialogId + " stackBefore=" + before);
             int guard = 0;
             while (getScreenManager().getStackSize() > 1 && guard++ < 8) {
                 getScreenManager().pop();
             }
-            Log.d(TAG, "pop end dialog=" + dialogId + " stackAfter=" + getScreenManager().getStackSize());
+            FileLog.d(TAG + ": pop end dialog=" + dialogId + " stackAfter=" + getScreenManager().getStackSize());
         });
     }
 }

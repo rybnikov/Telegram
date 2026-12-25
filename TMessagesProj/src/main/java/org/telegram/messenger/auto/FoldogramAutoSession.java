@@ -43,12 +43,9 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
             accountInstance = AccountInstance.getInstance(account);
             connectionLease = new AutoSessionConnectionLease(account);
             avatarProvider = new AutoAvatarProvider(account, accountInstance);
-            AutoGeoRepository geoRepository = new AutoGeoRepository(accountInstance, () -> {
-            });
             AutoMessagePreviewRepository messagePreviewRepository = new AutoMessagePreviewRepository(accountInstance, () -> {
             });
-            dialogsRepository = new AutoDialogsRepository(account, accountInstance, avatarProvider, geoRepository, messagePreviewRepository);
-            geoRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
+            dialogsRepository = new AutoDialogsRepository(account, accountInstance, avatarProvider, messagePreviewRepository);
             messagePreviewRepository.setOnStateChanged(() -> dialogsRepository.scheduleRebuild(0L));
             voiceRecorderController = new AutoVoiceRecorderController(getCarContext(), account);
             speechController = new AutoSpeechController(getCarContext(), voiceRecorderController);
@@ -58,7 +55,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
                     new PlaceDetailsResolver(getCarContext().getApplicationContext(), account));
             placeItemFactory = new AutoPlaceItemFactory(getCarContext(), avatarProvider);
             conversationItemFactory = new AutoConversationItemFactory(
-                    getCarContext(), account, accountInstance, avatarProvider, geoRepository,
+                    getCarContext(), account, accountInstance, avatarProvider,
                     messagePreviewRepository, voiceRecorderController, playbackController);
             connectionLease.acquire();
             dialogsRepository.start();

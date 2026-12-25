@@ -4,7 +4,6 @@ import android.content.Context;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.text.TextUtils;
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -138,7 +137,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
         this.nextIndex = 0;
         this.completedAll = false;
         this.unreadQueue = result.unread;
-        Log.d(TAG, "start dialog=" + dialogId + " items=" + items.size() + " unread=" + result.unread);
+        FileLog.d(TAG + ": start dialog=" + dialogId + " items=" + items.size() + " unread=" + result.unread);
         notifyListeners();
         playNext(generation);
     }
@@ -167,7 +166,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
         completedAll = false;
         unreadQueue = false;
         if (dialogId != 0) {
-            Log.d(TAG, "stop dialog=" + dialogId + " completed=" + finished + " markRead=" + markRead);
+            FileLog.d(TAG + ": stop dialog=" + dialogId + " completed=" + finished + " markRead=" + markRead);
         }
         if (markRead && dialogId != 0) {
             accountInstance.getMessagesController().markDialogAsRead(
@@ -199,7 +198,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
         }
         currentItem = queue.get(nextIndex++);
         AutoPlaybackQueue.Item item = currentItem;
-        Log.d(TAG, "item " + nextIndex + "/" + queue.size() + " msg=" + item.messageId
+        FileLog.d(TAG + ": item " + nextIndex + "/" + queue.size() + " msg=" + item.messageId
                 + " play=" + item.play + " spokenParts=" + item.spoken.size());
         if (item.spoken.isEmpty()) {
             afterSpoken(expectedGeneration, item);
@@ -220,7 +219,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
             onPlaybackFailed("no document");
             return;
         }
-        Log.d(TAG, "source msg=" + item.messageId + " uri=" + (source.uri != null ? source.uri.getScheme() : null)
+        FileLog.d(TAG + ": source msg=" + item.messageId + " uri=" + (source.uri != null ? source.uri.getScheme() : null)
                 + " download=" + source.needsDownload());
         if (source.needsDownload()) {
             waitingDownload = source.downloadName;
@@ -246,7 +245,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
             @Override
             public void onStateChanged(boolean playWhenReady, int playbackState) {
                 if (expectedGeneration != generation || player != created) return;
-                Log.d(TAG, "player state=" + playbackState + " playWhenReady=" + playWhenReady);
+                FileLog.d(TAG + ": player state=" + playbackState + " playWhenReady=" + playWhenReady);
                 if (playbackState == Player.STATE_READY) {
                     playerReady = true;
                     AndroidUtilities.cancelRunOnUIThread(readyTimeout);
@@ -289,7 +288,7 @@ final class AutoUnreadPlaybackController implements NotificationCenter.Notificat
 
     private void onPlaybackFailed(String reason) {
         if (activeDialogId == 0) return;
-        Log.d(TAG, "failed dialog=" + activeDialogId + " reason=" + reason);
+        FileLog.d(TAG + ": failed dialog=" + activeDialogId + " reason=" + reason);
         int expectedGeneration = generation;
         AndroidUtilities.cancelRunOnUIThread(readyTimeout);
         AndroidUtilities.cancelRunOnUIThread(downloadTimeout);

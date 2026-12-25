@@ -100,7 +100,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
     private boolean reading, readAgain, refreshPending;
     private long refreshPendingSince;
     private static final long MAX_REFRESH_WAIT_MS = 1_000;
-    // networkActive: the Places tab was shown this session (network and the account-wide drain).
+    // networkActive: the Places tab is open (network, reads and the account-wide drain).
     private boolean seedPending = true, localLoading, recentIndexReady, networkActive;
     // Global search pause (stale epoch backoff or FLOOD_WAIT), in elapsedRealtime millis.
     private long globalPausedUntil, lastHeadReset;
@@ -367,13 +367,27 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
     void removeListener(Listener listener) { listeners.remove(listener); }
 
     /**
-     * The Places tab was shown. Until then the repository only reads the local index: no link
+     * The Places tab was opened. While it is closed the repository only reads the local index: no link
      * previews and no server search run for a user who never opens the tab.
      */
     void activate() {
         if (!started || networkActive) return;
         networkActive = true;
         scheduleRefresh();
+    }
+
+    /**
+     * The driver left the Places tab: server search, link previews and the drain pause where they
+     * are. The list and the search cursors stay, so returning continues instead of starting over.
+     */
+    void deactivate() {
+        if (!networkActive) return;
+        networkActive = false;
+        localLoading = false;
+        invalidatePendingRefresh();
+        refreshPending = false;
+        AndroidUtilities.cancelRunOnUIThread(globalResume);
+        linkResolver.setVisible(new ArrayList<>(), this::scheduleRefresh);
     }
 
     void awaitDetails(AutoPlaceItem item, String language, long timeoutMs, PlaceDetailsResolver.Callback callback) {
@@ -461,6 +475,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
      * postpone the refresh for the whole burst.
      */
     private void scheduleRefresh() {
+        if (!networkActive) return;
         long now = SystemClock.elapsedRealtime();
         if (refreshPending && now - refreshPendingSince >= MAX_REFRESH_WAIT_MS) return;
         if (!refreshPending) {

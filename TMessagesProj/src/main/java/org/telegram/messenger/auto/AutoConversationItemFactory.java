@@ -22,6 +22,7 @@ import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
@@ -35,7 +36,6 @@ import java.util.List;
 
 final class AutoConversationItemFactory {
     private static final int NO_MESSAGE_LIMIT = Integer.MAX_VALUE;
-    private static final int MAX_MESSAGES_FILTER_STANDARD = 3;
 
     private static final class AutoConversationUnreadState {
         final int unreadCount;
@@ -83,7 +83,6 @@ final class AutoConversationItemFactory {
     private final int currentAccount;
     private final AccountInstance accountInstance;
     private final AutoAvatarProvider avatarProvider;
-    private final AutoGeoRepository geoRepository;
     private final AutoDialogPreviewFormatter previewFormatter = new AutoDialogPreviewFormatter();
     private final AutoMessagePreviewRepository messagePreviewRepository;
     private final AutoVoiceRecorderController voiceRecorderController;
@@ -93,7 +92,6 @@ final class AutoConversationItemFactory {
                                 int currentAccount,
                                 @NonNull AccountInstance accountInstance,
                                 @NonNull AutoAvatarProvider avatarProvider,
-                                @NonNull AutoGeoRepository geoRepository,
                                 @NonNull AutoMessagePreviewRepository messagePreviewRepository,
                                 @NonNull AutoVoiceRecorderController voiceRecorderController,
                                 @NonNull AutoUnreadPlaybackController playbackController) {
@@ -101,7 +99,6 @@ final class AutoConversationItemFactory {
         this.currentAccount = currentAccount;
         this.accountInstance = accountInstance;
         this.avatarProvider = avatarProvider;
-        this.geoRepository = geoRepository;
         this.messagePreviewRepository = messagePreviewRepository;
         this.voiceRecorderController = voiceRecorderController;
         this.playbackController = playbackController;
@@ -162,8 +159,7 @@ final class AutoConversationItemFactory {
                         dialog,
                         title,
                         avatar,
-                        getPreviewMessageLimit(renderMode),
-                        renderMode != AutoListRenderMode.FILTER_STANDARD);
+                        getPreviewMessageLimit(renderMode));
                 if (items.isEmpty()) {
                     continue;
                 }
@@ -211,9 +207,8 @@ final class AutoConversationItemFactory {
                                                           @NonNull TLRPC.Dialog dialog,
                                                           @NonNull String title,
                                                           CarIcon avatar,
-                                                          int maxMessagesPerChat,
-                                                          boolean preferUnreadPreview) {
-        List<CarMessage> messages = buildCarMessages(messagesController, dialog, maxMessagesPerChat, preferUnreadPreview);
+                                                          int maxMessagesPerChat) {
+        List<CarMessage> messages = buildCarMessages(messagesController, dialog, maxMessagesPerChat);
         if (messages.isEmpty()) {
             return Collections.emptyList();
         }
@@ -325,8 +320,6 @@ final class AutoConversationItemFactory {
                 return NO_MESSAGE_LIMIT;
             case BOTS_COMPACT:
                 return NO_MESSAGE_LIMIT;
-            case FILTER_STANDARD:
-                return MAX_MESSAGES_FILTER_STANDARD;
             case CHANNELS_COMPACT:
             default:
                 return 0;
@@ -345,7 +338,6 @@ final class AutoConversationItemFactory {
                 return prefix + "bots";
             case CHANNELS_COMPACT:
                 return prefix + "channels";
-            case FILTER_STANDARD:
             default:
                 return prefix + "chats";
         }
@@ -353,8 +345,7 @@ final class AutoConversationItemFactory {
 
     private List<CarMessage> buildCarMessages(MessagesController messagesController,
                                               TLRPC.Dialog dialog,
-                                              int maxMessagesPerChat,
-                                              boolean preferUnreadPreview) {
+                                              int maxMessagesPerChat) {
         AutoMessagePreviewRepository.Projection projection = messagePreviewRepository.getProjection(dialog.id);
         boolean usingPreviewRepository = !projection.messages.isEmpty();
         if (!usingPreviewRepository) {
@@ -376,7 +367,7 @@ final class AutoConversationItemFactory {
                 resolveReadInboxMaxId(messagesController, dialog)
         );
         ArrayList<MessageObject> selected = new ArrayList<>();
-        if (preferUnreadPreview && dialog.unread_count > 0) {
+        if (dialog.unread_count > 0) {
             for (int i = 0; i < sourceMessages.size() && selected.size() < maxMessagesPerChat; i++) {
                 MessageObject messageObject = sourceMessages.get(i);
                 if (messageObject != null && isUnreadCandidate(messageObject, unreadState)) {
@@ -531,8 +522,10 @@ final class AutoConversationItemFactory {
             TLRPC.Document document = messageObject.getDocument();
             if (document == null) return false;
             if (file == null) {
-                android.util.Log.d("AutoAttach", "missing msg=" + messageObject.getId() + " download=" + AutoExperiments.downloadMissing());
-                if (AutoExperiments.downloadMissing()) AutoMediaSource.download(messageObject);
+                if (AutoExperiments.downloadMissing()) {
+                    messagePreviewRepository.awaitMedia(FileLoader.getAttachFileName(document));
+                    AutoMediaSource.download(messageObject);
+                }
                 return false;
             }
             Uri uri = androidx.core.content.FileProvider.getUriForFile(carContext,
@@ -546,10 +539,9 @@ final class AutoConversationItemFactory {
             carContext.grantUriPermission("com.google.android.googlequicksearchbox", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             String mime = messageObject.isVoice() ? AutoExperiments.voiceMime() : AutoExperiments.roundMime();
             builder.setMultimediaUri(uri).setMultimediaMimeType(mime);
-            android.util.Log.d("AutoAttach", "attached msg=" + messageObject.getId() + " mime=" + mime);
             return true;
         } catch (Throwable t) {
-            android.util.Log.e("AutoAttach", "attach failed msg=" + messageObject.getId(), t);
+            FileLog.e(t);
             return false;
         }
     }
@@ -665,33 +657,6 @@ final class AutoConversationItemFactory {
                     messageObject, isUnreadCandidate(messageObject, unreadState), senderName));
         }
         return entries;
-    }
-
-    private void addNavigateAction(Screen screen, ConversationItem.Builder builder, long dialogId) {
-        AutoGeoRepository.State geoState = geoRepository.getState(dialogId);
-        if (geoState == null) {
-            geoRepository.requestIfVisible(dialogId);
-            return;
-        }
-        if (geoState.status != AutoGeoRepository.Status.PRESENT || geoState.result == null) {
-            return;
-        }
-        GeoExtractor.GeoResult geo = geoState.result;
-        if (Double.isNaN(geo.lat) || Double.isNaN(geo.lng) || Double.isInfinite(geo.lat) || Double.isInfinite(geo.lng)) {
-            return;
-        }
-        CarIcon navIcon = new CarIcon.Builder(
-                IconCompat.createWithResource(screen.getCarContext(), android.R.drawable.ic_menu_directions))
-                .build();
-        builder.addAction(new Action.Builder()
-                .setTitle("Navigate")
-                .setIcon(navIcon)
-                .setOnClickListener(() -> {
-                    Intent navIntent = new Intent(CarContext.ACTION_NAVIGATE,
-                            Uri.parse("google.navigation:q=" + geo.lat + "," + geo.lng));
-                    screen.getCarContext().startCarApp(navIntent);
-                })
-                .build());
     }
 
     private void sendReply(long dialogId, int maxId, String text, Runnable onSent) {

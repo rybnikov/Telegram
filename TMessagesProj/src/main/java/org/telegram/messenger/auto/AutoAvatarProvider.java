@@ -27,6 +27,7 @@ import org.telegram.ui.Components.AvatarDrawable;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -46,6 +47,8 @@ final class AutoAvatarProvider {
     private final HashSet<Long> loadingPeers = new HashSet<>();
     private final HashSet<Long> absentPeers = new HashSet<>();
     private boolean peerLoadScheduled;
+    // Small photos being downloaded, by attach name; the letter avatar is cached until they arrive.
+    private final HashMap<String, Long> awaitedPhotos = new HashMap<>();
     private Person cachedSelfPerson;
 
     AutoAvatarProvider(int currentAccount, @NonNull AccountInstance accountInstance) {
@@ -74,9 +77,16 @@ final class AutoAvatarProvider {
         cachedSelfPerson = null;
     }
 
-    void clearAll() {
-        clearNames();
-        clearAvatars();
+    /** Drops the placeholder of the peer whose photo has just arrived; true when there was one. */
+    boolean onFileLoaded(@NonNull String fileName) {
+        Long dialogId = awaitedPhotos.remove(fileName);
+        if (dialogId == null) {
+            return false;
+        }
+        avatarCache.remove(dialogId);
+        rowAvatarCache.remove(dialogId);
+        senderIconCache.remove(dialogId);
+        return true;
     }
 
     String resolveDialogName(long dialogId) {
@@ -115,6 +125,7 @@ final class AutoAvatarProvider {
             }
             ImageLocation imageLocation = ImageLocation.getForUserOrChat(dialogObject, ImageLocation.TYPE_SMALL);
             if (imageLocation != null) {
+                awaitedPhotos.put(FileLoader.getAttachFileName(photoLocation), dialogId);
                 FileLoader.getInstance(currentAccount).loadFile(
                         imageLocation, dialogObject, null, FileLoader.PRIORITY_NORMAL, 1);
             }
@@ -157,6 +168,7 @@ final class AutoAvatarProvider {
             }
             ImageLocation imageLocation = ImageLocation.getForUserOrChat(dialogObject, ImageLocation.TYPE_SMALL);
             if (imageLocation != null) {
+                awaitedPhotos.put(FileLoader.getAttachFileName(photoLocation), dialogId);
                 FileLoader.getInstance(currentAccount).loadFile(
                         imageLocation, dialogObject, null, FileLoader.PRIORITY_NORMAL, 1);
             }

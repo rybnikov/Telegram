@@ -75,8 +75,6 @@ public class ChatListScreen extends Screen {
         AutoDialogsRepository.Listener repositoryListener = (listKey, eventType, viewModelVersion) -> {
             if (getActiveSection().listKey.equals(listKey)) {
                 templateController.onVisibleModelChanged(listKey, getActiveTemplateVersion());
-            } else if (eventType == AutoDialogsRepository.EventType.TABS_CHANGED) {
-                templateController.onTabsChanged(getActiveSection().listKey, getActiveTemplateVersion());
             }
         };
         AutoVoiceRecorderController.Listener recorderListener = () ->
@@ -161,6 +159,8 @@ public class ChatListScreen extends Screen {
                 if (getActiveSection() == AutoPrimarySection.PLACES) {
                     placesRepository.activate();
                     placesRepository.retry();
+                } else if (previous == AutoPrimarySection.PLACES) {
+                    placesRepository.deactivate();
                 }
                 templateController.onTabsChanged(getActiveSection().listKey, getActiveTemplateVersion());
             }

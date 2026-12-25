@@ -15,6 +15,7 @@ import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 final class AutoMessagePreviewRepository {
@@ -46,8 +47,9 @@ final class AutoMessagePreviewRepository {
     private final LongSparseArray<Boolean> inFlightByDialogId = new LongSparseArray<>();
     private final LongSparseArray<Boolean> staleByDialogId = new LongSparseArray<>();
     private final LongSparseArray<Integer> requestedTopByDialogId = new LongSparseArray<>();
+    // Voice and round files being downloaded for the car, by attach name.
+    private final HashSet<String> awaitedMedia = new HashSet<>();
     private Runnable onStateChanged;
-    private long version;
 
     AutoMessagePreviewRepository(@NonNull AccountInstance accountInstance, @NonNull Runnable onStateChanged) {
         this.accountInstance = accountInstance;
@@ -58,8 +60,13 @@ final class AutoMessagePreviewRepository {
         this.onStateChanged = onStateChanged;
     }
 
-    long getVersion() {
-        return version;
+    void awaitMedia(@NonNull String fileName) {
+        awaitedMedia.add(fileName);
+    }
+
+    /** True when a file a chat card is waiting for has arrived. */
+    boolean onFileLoaded(@NonNull String fileName) {
+        return awaitedMedia.remove(fileName);
     }
 
     long getDialogSignature(long dialogId) {
@@ -126,7 +133,6 @@ final class AutoMessagePreviewRepository {
                 staleByDialogId.remove(dialogId);
                 boolean changed = getDialogSignature(dialogId) != projection.signature;
                 projectionsByDialogId.put(dialogId, projection);
-                version++;
                 if (changed && onStateChanged != null) {
                     onStateChanged.run();
                 }
@@ -158,7 +164,7 @@ final class AutoMessagePreviewRepository {
         inFlightByDialogId.clear();
         staleByDialogId.clear();
         requestedTopByDialogId.clear();
-        version++;
+        awaitedMedia.clear();
     }
 
     @NonNull

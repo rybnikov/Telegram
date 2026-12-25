@@ -2,7 +2,6 @@ package org.telegram.messenger.auto;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -75,7 +74,7 @@ final class AutoVoiceRecorderController {
     void setOnRecordingSentCallback(long dialogId, @Nullable Runnable callback) {
         onRecordingSentDialogId = callback != null ? dialogId : 0;
         onRecordingSentCallback = callback;
-        Log.d(TAG, "set callback dialog=" + dialogId + " activeDialog=" + activeDialogId + " hasCallback=" + (callback != null));
+        FileLog.d(TAG + ": set callback dialog=" + dialogId + " activeDialog=" + activeDialogId + " hasCallback=" + (callback != null));
     }
 
     void toggleRecording(long dialogId) {
@@ -134,14 +133,14 @@ final class AutoVoiceRecorderController {
 
             @Override
             public void onRecordingSending() {
-                Log.d(TAG, "onRecordingSending dialog=" + activeDialogId);
+                FileLog.d(TAG + ": onRecordingSending dialog=" + activeDialogId);
                 updateState(State.SENDING);
             }
 
             @Override
             public void onRecordingSent() {
                 long sentDialogId = activeDialogId;
-                Log.d(TAG, "onRecordingSent dialog=" + sentDialogId + " callbackDialog=" + onRecordingSentDialogId);
+                FileLog.d(TAG + ": onRecordingSent dialog=" + sentDialogId + " callbackDialog=" + onRecordingSentDialogId);
                 activeRecorder = null;
                 activeDialogId = 0;
                 updateState(State.IDLE);
@@ -210,7 +209,7 @@ final class AutoVoiceRecorderController {
 
     private void dispatchOnRecordingSent(long dialogId) {
         Runnable callback = dialogId == onRecordingSentDialogId ? onRecordingSentCallback : null;
-        Log.d(TAG, "dispatch dialog=" + dialogId + " callbackDialog=" + onRecordingSentDialogId + " willRun=" + (callback != null));
+        FileLog.d(TAG + ": dispatch dialog=" + dialogId + " callbackDialog=" + onRecordingSentDialogId + " willRun=" + (callback != null));
         clearOnRecordingSentCallback();
         if (callback != null) {
             callback.run();
