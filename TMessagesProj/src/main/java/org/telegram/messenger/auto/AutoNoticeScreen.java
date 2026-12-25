@@ -9,11 +9,17 @@ import androidx.car.app.model.Template;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 
-/** Shown while no account is signed in, in place of chat lists that would load forever. */
-final class AutoSignedOutScreen extends Screen {
+/** Shown in place of the chats while the app is locked or no account is signed in. */
+final class AutoNoticeScreen extends Screen {
 
-    AutoSignedOutScreen(@NonNull CarContext carContext, @NonNull Runnable recheck) {
+    private final String title;
+    private final String message;
+
+    AutoNoticeScreen(@NonNull CarContext carContext, @NonNull String title, @NonNull String message,
+                     @NonNull Runnable recheck) {
         super(carContext);
+        this.title = title;
+        this.message = message;
         getLifecycle().addObserver(new DefaultLifecycleObserver() {
             @Override
             public void onStart(@NonNull LifecycleOwner owner) {
@@ -25,8 +31,8 @@ final class AutoSignedOutScreen extends Screen {
     @NonNull
     @Override
     public Template onGetTemplate() {
-        return new MessageTemplate.Builder("Sign in on your phone to see your chats here.")
-                .setTitle("Not signed in")
+        return new MessageTemplate.Builder(message)
+                .setTitle(title)
                 .setHeaderAction(Action.APP_ICON)
                 .build();
     }

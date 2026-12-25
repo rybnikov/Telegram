@@ -19,7 +19,9 @@ import org.telegram.messenger.places.PlaceDetailsResolver;
 
 /**
  * Shows the account that was selected when the car connected. When it signs out, the session moves
- * to another signed-in account, or asks to sign in and continues once somebody does.
+ * to another signed-in account, or asks to sign in and continues once somebody does. While the
+ * phone app is locked by its passcode the session holds no account at all: chats, places and
+ * read-aloud are gone until it is unlocked on the phone.
  */
 public class FoldogramAutoSession extends Session implements NotificationCenter.NotificationCenterDelegate {
 
@@ -75,9 +77,21 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
         }
     }
 
+    private static final long LOCK_CHECK_MS = 1000L;
+
     private final Runnable checkAccount = this::checkAccount;
+    // The phone's auto-lock is a matter of elapsed time: nothing is posted when it takes effect.
+    private final Runnable checkLock = new Runnable() {
+        @Override
+        public void run() {
+            if (getLifecycle().getCurrentState() == Lifecycle.State.DESTROYED) return;
+            AndroidUtilities.runOnUIThread(this, LOCK_CHECK_MS);
+            if (AutoAppLock.isLocked() != locked) checkAccount();
+        }
+    };
     private AccountScope scope;
     private boolean initialized;
+    private boolean locked;
     private boolean emergencyMode;
 
     @NonNull
@@ -95,6 +109,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
                 @Override
                 public void onDestroy(@NonNull LifecycleOwner owner) {
                     AndroidUtilities.cancelRunOnUIThread(checkAccount);
+                    AndroidUtilities.cancelRunOnUIThread(checkLock);
                     for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
                         NotificationCenter center = NotificationCenter.getInstance(account);
                         center.removeObserver(FoldogramAutoSession.this, NotificationCenter.appDidLogout);
@@ -107,17 +122,25 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
             });
         }
         if (scope == null) openScope();
+        AndroidUtilities.cancelRunOnUIThread(checkLock);
+        AndroidUtilities.runOnUIThread(checkLock, LOCK_CHECK_MS);
         return createRootScreen();
     }
 
     private void openScope() {
-        int account = pickAccount(UserConfig.selectedAccount, activatedAccounts());
+        locked = AutoAppLock.isLocked();
+        int account = locked ? NO_ACCOUNT : pickAccount(UserConfig.selectedAccount, activatedAccounts());
         scope = account != NO_ACCOUNT ? new AccountScope(account) : null;
         emergencyMode = scope != null && EmergencyPasscode.isActive(account);
     }
 
     private Screen createRootScreen() {
-        return scope != null ? scope.createScreen() : new AutoSignedOutScreen(getCarContext(), this::scheduleCheck);
+        if (scope != null) return scope.createScreen();
+        return locked
+                ? new AutoNoticeScreen(getCarContext(), "Locked",
+                "Unlock the app on your phone to see your chats here.", this::scheduleCheck)
+                : new AutoNoticeScreen(getCarContext(), "Not signed in",
+                "Sign in on your phone to see your chats here.", this::scheduleCheck);
     }
 
     @Override
@@ -152,8 +175,15 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
 
     private void checkAccount() {
         if (getLifecycle().getCurrentState() == Lifecycle.State.DESTROYED) return;
+        boolean nowLocked = AutoAppLock.isLocked();
         boolean valid = scope != null && UserConfig.getInstance(scope.account).isClientActivated();
-        if (valid || scope == null && pickAccount(UserConfig.selectedAccount, activatedAccounts()) == NO_ACCOUNT) return;
+        if (nowLocked == locked) {
+            if (locked || valid) return;
+            if (scope == null && pickAccount(UserConfig.selectedAccount, activatedAccounts()) == NO_ACCOUNT) return;
+        } else if (nowLocked && valid && scope.voiceRecorderController.isRecording()) {
+            // Locking now would discard what the driver is saying; the next check locks.
+            return;
+        }
         AccountScope previous = scope;
         openScope();
         ScreenManager manager = getCarContext().getCarService(ScreenManager.class);

@@ -99,7 +99,7 @@ public final class AutoMediaProvider extends ContentProvider {
         synchronized (messages) {
             message = messages.get(uri.getPath());
         }
-        if (!"r".equals(mode) || message == null
+        if (!"r".equals(mode) || message == null || AutoAppLock.isLocked()
                 || EmergencyPasscode.isHidden(message.currentAccount, message.getDialogId())) {
             throw new FileNotFoundException("Not available");
         }
