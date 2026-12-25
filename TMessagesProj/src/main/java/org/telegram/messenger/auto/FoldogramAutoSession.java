@@ -14,6 +14,7 @@ import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.duress.EmergencyPasscode;
 import org.telegram.messenger.places.PlaceDetailsResolver;
 
 /**
@@ -81,6 +82,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
     private final Runnable checkAccount = this::checkAccount;
     private AccountScope scope;
     private boolean initialized;
+    private boolean emergencyMode;
 
     @NonNull
     @Override
@@ -91,6 +93,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
                 NotificationCenter center = NotificationCenter.getInstance(account);
                 center.addObserver(this, NotificationCenter.appDidLogout);
                 center.addObserver(this, NotificationCenter.mainUserInfoChanged);
+                center.addObserver(this, NotificationCenter.dialogsNeedReload);
             }
             getLifecycle().addObserver(new DefaultLifecycleObserver() {
                 @Override
@@ -100,6 +103,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
                         NotificationCenter center = NotificationCenter.getInstance(account);
                         center.removeObserver(FoldogramAutoSession.this, NotificationCenter.appDidLogout);
                         center.removeObserver(FoldogramAutoSession.this, NotificationCenter.mainUserInfoChanged);
+                        center.removeObserver(FoldogramAutoSession.this, NotificationCenter.dialogsNeedReload);
                     }
                     if (scope != null) scope.destroy();
                     scope = null;
@@ -113,6 +117,7 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
     private void openScope() {
         int account = pickAccount(UserConfig.selectedAccount, activatedAccounts());
         scope = account != NO_ACCOUNT ? new AccountScope(account) : null;
+        emergencyMode = scope != null && EmergencyPasscode.isActive(account);
     }
 
     private Screen createRootScreen() {
@@ -121,8 +126,28 @@ public class FoldogramAutoSession extends Session implements NotificationCenter.
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
+        if (id == NotificationCenter.dialogsNeedReload) {
+            if (scope != null && account == scope.account) checkEmergencyMode();
+            return;
+        }
         // Sign-out is still running its other observers, and sign-in may not have saved the user.
         scheduleCheck();
+    }
+
+    /**
+     * FOLDOGRAM-DURESS: screens opened before the emergency code was entered may show a chat or a
+     * place that is hidden now, and either may be being read aloud.
+     */
+    private void checkEmergencyMode() {
+        boolean active = EmergencyPasscode.isActive(scope.account);
+        if (active == emergencyMode) return;
+        emergencyMode = active;
+        if (!active) return;
+        scope.playbackController.stop();
+        scope.speechController.stop();
+        if (getLifecycle().getCurrentState() != Lifecycle.State.DESTROYED) {
+            getCarContext().getCarService(ScreenManager.class).popToRoot();
+        }
     }
 
     private void scheduleCheck() {
