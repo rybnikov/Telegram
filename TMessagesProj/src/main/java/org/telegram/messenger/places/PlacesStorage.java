@@ -13,6 +13,10 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.TLRPC;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** All methods run on the owning account's storage queue. No separate database or account singleton. */
 public final class PlacesStorage {
@@ -32,6 +36,9 @@ public final class PlacesStorage {
     static final String BUMP_BOTH_EPOCHS_SQL = "UPDATE places_epoch_v1 SET version = version + 1 WHERE id IN (1, 2)";
     static final int SEED_WINDOW_SECONDS = 60 * 24 * 60 * 60;
     static final String RECENT_INDEX_SQL = "CREATE INDEX IF NOT EXISTS places_recent_v1 ON places_v1(date DESC, mid DESC, uid DESC)";
+    private static final String PENDING_COLUMNS = "SELECT CASE WHEN p.source=0 THEN (SELECT data FROM messages_v2 WHERE uid=p.uid AND mid=p.mid) "
+            + "ELSE (SELECT data FROM messages_topics WHERE uid=p.uid AND mid=p.mid LIMIT 1) END, p.uid, p.mid, p.source "
+            + "FROM places_pending_v1 p ";
     private PlacesStorage() {}
 
     public interface SchemaExecutor { void execute(String sql) throws SQLiteException; }
@@ -186,32 +193,7 @@ public final class PlacesStorage {
         // Existing databases are backfilled only for a dialog that is actually opened.
         // Parsing then stays bounded to 200 source messages per storage-queue pass.
         seedDialog(db, dialog);
-        SQLiteCursor c = db.queryFinalized("SELECT CASE WHEN p.source=0 THEN (SELECT data FROM messages_v2 WHERE uid=p.uid AND mid=p.mid) "
-                + "ELSE (SELECT data FROM messages_topics WHERE uid=p.uid AND mid=p.mid LIMIT 1) END, p.uid, p.mid, p.source "
-                + "FROM places_pending_v1 p WHERE p.uid=" + dialog + " LIMIT 200");
-        ArrayList<TLRPC.Message> batch = new ArrayList<>();
-        ArrayList<Integer> mids = new ArrayList<>();
-        ArrayList<Integer> sources = new ArrayList<>();
-        try {
-            while (c.next()) {
-                batch.add(readPending(c, account));
-                mids.add(c.intValue(2));
-                sources.add(c.intValue(3));
-            }
-        } finally { c.dispose(); }
-        db.beginTransaction();
-        try {
-            for (int i = 0; i < batch.size(); i++) {
-                TLRPC.Message message = batch.get(i);
-                if (message != null) indexPending(storage, db, account, message, dialog);
-                db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + dialog + " AND mid=" + mids.get(i)
-                        + " AND source=" + sources.get(i)).stepThis().dispose();
-            }
-            // A cache eviction may leave a pending key without its source row.
-            db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + dialog
-                    + " AND ((source=0 AND NOT EXISTS(SELECT 1 FROM messages_v2 m WHERE m.uid=places_pending_v1.uid AND m.mid=places_pending_v1.mid))"
-                    + " OR (source=1 AND NOT EXISTS(SELECT 1 FROM messages_topics m WHERE m.uid=places_pending_v1.uid AND m.mid=places_pending_v1.mid)))").stepThis().dispose();
-        } finally { db.commitTransaction(); }
+        indexPendingRows(storage, db, account, db.queryFinalized(pendingDialogSql(), dialog));
         SQLiteCursor remaining = db.queryFinalized("SELECT 1 FROM places_pending_v1 WHERE uid=" + dialog + " LIMIT 1");
         try {
             return remaining.next();
@@ -223,37 +205,12 @@ public final class PlacesStorage {
     /** Processes a bounded account-wide pending batch without triggering any history seed. */
     public static boolean drainPendingBatch(MessagesStorage storage, int account) throws Exception {
         SQLiteDatabase db = storage.getDatabase();
-        SQLiteCursor c = db.queryFinalized(pendingBatchSql());
-        ArrayList<TLRPC.Message> batch = new ArrayList<>();
-        ArrayList<Long> dialogs = new ArrayList<>();
-        ArrayList<Integer> mids = new ArrayList<>();
-        ArrayList<Integer> sources = new ArrayList<>();
-        try {
-            while (c.next()) {
-                batch.add(readPending(c, account));
-                dialogs.add(c.longValue(1));
-                mids.add(c.intValue(2));
-                sources.add(c.intValue(3));
-            }
-        } finally {
-            c.dispose();
-        }
-        db.beginTransaction();
-        try {
-            for (int i = 0; i < batch.size(); i++) {
-                TLRPC.Message message = batch.get(i);
-                if (message != null) indexPending(storage, db, account, message, dialogs.get(i));
-                db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + dialogs.get(i)
-                        + " AND mid=" + mids.get(i) + " AND source=" + sources.get(i)).stepThis().dispose();
-            }
-        } finally {
-            db.commitTransaction();
-        }
+        int rows = indexPendingRows(storage, db, account, db.queryFinalized(pendingBatchSql()));
         SQLiteCursor remaining = db.queryFinalized("SELECT 1 FROM places_pending_v1 LIMIT 1");
         try {
             boolean more = remaining.next();
             if (BuildVars.LOGS_ENABLED) {
-                FileLog.d("[AutoPlacesDiag] drained batch=" + batch.size() + " more=" + more);
+                FileLog.d("[AutoPlacesDiag] drained batch=" + rows + " more=" + more);
             }
             return more;
         } finally {
@@ -262,28 +219,122 @@ public final class PlacesStorage {
     }
 
     /**
-     * One unreadable message must not block the queue: it is logged and its pending row is removed
-     * like any other. Database errors still propagate and leave the batch to be retried.
+     * Indexes one batch of pending rows and removes them from the queue; rows whose message was
+     * evicted meanwhile come with null data and are only removed. Takes ownership of the cursor.
      */
-    private static TLRPC.Message readPending(SQLiteCursor cursor, int account) throws Exception {
+    private static int indexPendingRows(MessagesStorage storage, SQLiteDatabase db, int account,
+                                        SQLiteCursor c) throws Exception {
+        ArrayList<TLRPC.Message> batch = new ArrayList<>();
+        ArrayList<long[]> keys = new ArrayList<>();
         try {
-            return readMessage(cursor, account);
-        } catch (RuntimeException e) {
-            FileLog.e(e);
-            return null;
+            while (c.next()) {
+                // One unreadable message must not block the queue: it is logged and dequeued like
+                // any other. Database errors still propagate and leave the batch to be retried.
+                TLRPC.Message message = null;
+                try {
+                    message = readMessage(c, account);
+                } catch (RuntimeException e) {
+                    FileLog.e(e);
+                }
+                batch.add(message);
+                keys.add(new long[]{c.longValue(1), c.intValue(2), c.intValue(3)});
+            }
+        } finally {
+            c.dispose();
         }
+        db.beginTransaction();
+        try {
+            for (int i = 0; i < batch.size(); i++) {
+                TLRPC.Message message = batch.get(i);
+                long[] key = keys.get(i);
+                if (message != null) {
+                    try {
+                        put(db, message, MessageObject.getTopicId(account, message, storage.getForumTypeFlags(key[0])));
+                    } catch (RuntimeException e) {
+                        FileLog.e(e);
+                    }
+                }
+                db.executeFast("DELETE FROM places_pending_v1 WHERE uid=" + key[0]
+                        + " AND mid=" + key[1] + " AND source=" + key[2]).stepThis().dispose();
+            }
+        } finally {
+            db.commitTransaction();
+        }
+        return batch.size();
     }
 
-    /** See {@link #readPending}. */
-    private static void indexPending(MessagesStorage storage, SQLiteDatabase db, int account,
-                                     TLRPC.Message message, long dialog) throws Exception {
+    public enum PageWrite { STALE, INDEXED, QUEUED_LOCAL }
+
+    /**
+     * Stores one server search page, for the phone tab and the car alike. A page requested before
+     * a deletion or an edit is stale and nothing of it is written, unless {@code acceptStale}:
+     * then only messages the device stores are indexed, from their local copy, since a search-only
+     * row could resurrect a deleted message.
+     *
+     * @param topic the searched topic, or 0 to derive it from each message
+     * @param cursor extra writes committed with the page, or null
+     */
+    public static PageWrite writeSearchPage(MessagesStorage storage, int account, ArrayList<TLRPC.Message> messages,
+                                            long topic, long epoch, boolean acceptStale,
+                                            DatabaseTask cursor) throws Exception {
+        SQLiteDatabase db = storage.getDatabase();
+        boolean current = epoch == deletionEpoch(db);
+        if (!current && !acceptStale) return PageWrite.STALE;
+        boolean queued = false;
+        db.beginTransaction();
         try {
-            put(db, message, MessageObject.getTopicId(account, message, storage.getForumTypeFlags(dialog)));
-        } catch (RuntimeException e) {
-            FileLog.e(e);
+            for (TLRPC.Message message : messages) {
+                if (queueLocalCopy(db, message)) {
+                    queued = true;
+                } else if (current) {
+                    put(db, message, topic != 0 ? topic
+                            : MessageObject.getTopicId(account, message, storage.getForumTypeFlags(message.dialog_id)));
+                }
+            }
+            if (cursor != null) cursor.run(db);
+        } finally {
+            db.commitTransaction();
         }
+        return queued ? PageWrite.QUEUED_LOCAL : PageWrite.INDEXED;
     }
 
+    public interface DatabaseTask { void run(SQLiteDatabase db) throws Exception; }
+
+    /** Cached link previews (a week old at most) of the links in these messages. */
+    public static void loadPreviews(SQLiteDatabase db, ArrayList<TLRPC.Message> messages,
+                                    HashMap<String, JSONObject> out) throws Exception {
+        ArrayList<String> urls = new ArrayList<>();
+        for (TLRPC.Message message : messages) {
+            for (Place place : PlaceExtractor.extract(message)) {
+                if (place.originalUrl != null && !out.containsKey(place.originalUrl) && !urls.contains(place.originalUrl)) {
+                    urls.add(place.originalUrl);
+                }
+            }
+        }
+        long since = System.currentTimeMillis() / 1000 - 604800;
+        for (int start = 0; start < urls.size(); start += 100) {
+            List<String> chunk = urls.subList(start, Math.min(urls.size(), start + 100));
+            StringBuilder sql = new StringBuilder("SELECT url,data FROM places_meta_v1 WHERE time>? AND url IN (");
+            Object[] args = new Object[chunk.size() + 1];
+            args[0] = since;
+            for (int i = 0; i < chunk.size(); i++) {
+                sql.append(i == 0 ? "?" : ",?");
+                args[i + 1] = chunk.get(i);
+            }
+            SQLiteCursor cursor = db.queryFinalized(sql.append(')').toString(), args);
+            try {
+                while (cursor.next()) {
+                    try {
+                        out.put(cursor.stringValue(0), new JSONObject(cursor.stringValue(1)));
+                    } catch (JSONException ignore) {
+                        // A corrupt preview only loses its enrichment.
+                    }
+                }
+            } finally {
+                cursor.dispose();
+            }
+        }
+    }
     public static TLRPC.Message readMessage(SQLiteCursor cursor, int account) throws Exception {
         NativeByteBuffer buffer = cursor.byteBufferValue(0);
         if (buffer == null) return null;
@@ -410,17 +461,19 @@ public final class PlacesStorage {
         }
     }
 
-    public static ArrayList<TLRPC.Message> read(SQLiteDatabase db, int account, long dialog, long topic) throws Exception {
-        SQLiteCursor c = db.queryFinalized("SELECT data, uid, mid FROM places_v1 WHERE uid=" + dialog
-                + (topic == 0 ? "" : " AND topic=" + topic) + " ORDER BY date DESC, mid DESC");
-        ArrayList<TLRPC.Message> result = new ArrayList<>();
-        try {
-            while (c.next()) {
-                TLRPC.Message message = readMessage(c, account);
-                if (message != null) result.add(message);
-            }
-        } finally { c.dispose(); }
-        return result;
+    /**
+     * The newest rows of a dialog, or of a dialog and the group it was migrated from, in one
+     * order: limiting each separately would show old rows of one above missing rows of the other.
+     * {@code rows == limit} means that older rows may exist.
+     */
+    public static RecentPage readDialog(SQLiteDatabase db, int account, long dialog, long merged, long topic,
+                                        int limit) throws Exception {
+        return readPage(topic != 0 ? db.queryFinalized(dialogSql(true), dialog, topic, limit)
+                : db.queryFinalized(dialogSql(false), dialog, merged != 0 ? merged : dialog, limit), account);
+    }
+
+    static String dialogSql(boolean topic) {
+        return RECENT_COLUMNS + (topic ? "WHERE uid=? AND topic=?" : "WHERE uid IN(?,?)") + RECENT_ORDER;
     }
 
     /** One newest-first page of the account-wide index and the keyset position after it. */
@@ -438,6 +491,11 @@ public final class PlacesStorage {
                 ? db.queryFinalized(recentSql(), safeLimit)
                 : db.queryFinalized(recentAfterSql(), after.lastDate, after.lastDate,
                 after.lastMid, after.lastMid, after.lastUid, safeLimit);
+        return readPage(c, account);
+    }
+
+    /** Takes ownership of a {@link #RECENT_COLUMNS} cursor. */
+    private static RecentPage readPage(SQLiteCursor c, int account) throws Exception {
         RecentPage page = new RecentPage();
         try {
             while (c.next()) {
@@ -454,10 +512,14 @@ public final class PlacesStorage {
         return page;
     }
 
+    // Newest first: the queue also collects messages while Places is closed, and what arrived last
+    // matters most when it opens.
     static String pendingBatchSql() {
-        return "SELECT CASE WHEN p.source=0 THEN (SELECT data FROM messages_v2 WHERE uid=p.uid AND mid=p.mid) "
-                + "ELSE (SELECT data FROM messages_topics WHERE uid=p.uid AND mid=p.mid LIMIT 1) END, p.uid, p.mid, p.source "
-                + "FROM places_pending_v1 p LIMIT 200";
+        return PENDING_COLUMNS + "ORDER BY p.rowid DESC LIMIT 200";
+    }
+
+    static String pendingDialogSql() {
+        return PENDING_COLUMNS + "WHERE p.uid=? ORDER BY p.mid DESC LIMIT 200";
     }
 
     static String recentSql() {

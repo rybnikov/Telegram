@@ -251,4 +251,29 @@ public class PlacesStorageTest {
         secret.dialog_id = org.telegram.messenger.DialogObject.makeEncryptedDialogId(3);
         assertFalse("Secret chats use their own id space", PlacesStorage.isTemporaryId(secret));
     }
+
+    @Test public void dialogPageMergesBothDialogsInOneOrderAndKeepsTopicsApart() throws Exception {
+        try (SQLiteDatabase db = database()) {
+            db.execSQL("INSERT INTO places_v1 VALUES(-10,1,0,100,X'01',0)");
+            db.execSQL("INSERT INTO places_v1 VALUES(-10,2,7,300,X'01',0)");
+            db.execSQL("INSERT INTO places_v1 VALUES(-20,9,0,200,X'01',0)");
+            db.execSQL("INSERT INTO places_v1 VALUES(30,3,0,400,X'01',0)");
+            assertEquals(java.util.Arrays.asList("-10:2", "-20:9"),
+                    keys(db.rawQuery(PlacesStorage.dialogSql(false), new String[]{"-10", "-20", "2"})));
+            assertEquals(java.util.Collections.singletonList("-10:2"),
+                    keys(db.rawQuery(PlacesStorage.dialogSql(true), new String[]{"-10", "7", "50"})));
+        }
+    }
+
+    @Test public void pendingBatchTakesTheLatestArrivalsFirst() throws Exception {
+        try (SQLiteDatabase db = database()) {
+            db.execSQL("INSERT INTO messages_v2 VALUES(10,1,X'01')");
+            db.execSQL("INSERT INTO messages_v2 VALUES(-5,1,X'01')");
+            db.execSQL("INSERT INTO messages_v2 VALUES(20,1,X'01')");
+            assertEquals(java.util.Arrays.asList("20:1", "-5:1", "10:1"), keys(db.rawQuery(PlacesStorage.pendingBatchSql(), null)));
+            db.execSQL("INSERT INTO messages_v2 VALUES(10,2,X'01')");
+            assertEquals(java.util.Arrays.asList("10:2", "10:1"),
+                    keys(db.rawQuery(PlacesStorage.pendingDialogSql(), new String[]{"10"})));
+        }
+    }
 }

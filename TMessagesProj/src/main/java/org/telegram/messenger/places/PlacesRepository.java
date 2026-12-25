@@ -5,11 +5,13 @@ import org.telegram.SQLite.SQLiteCursor;
 import org.telegram.SQLite.SQLiteDatabase;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.duress.EmergencyPasscode;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -46,6 +48,9 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
     public State state = State.LOADING;
     private boolean closed, initialized, busy;
     private int generation, requestId, target = PAGE, staleRetries;
+    // Rows read beyond target because some rows yield no entry (hidden or no longer a place).
+    private int skippedRows;
+    private long hiddenVersion;
     private String query = "";
 
     public PlacesRepository(int account, long dialog, long topic, long merged, Runnable listener) {
@@ -55,6 +60,7 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
         this.merged = topic == 0 ? merged : 0;
         this.listener = listener;
         storage = MessagesStorage.getInstance(account);
+        hiddenVersion = hiddenVersion();
         for (int event : EVENTS) NotificationCenter.getInstance(account).addObserver(this, event);
     }
 
@@ -76,6 +82,7 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
         cancel();
         query = text;
         target = PAGE;
+        skippedRows = 0;
         searchMatches.clear();
         entries.clear();
         initialized = true;
@@ -130,9 +137,12 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
         listener.run();
         int token = generation;
         String search = query.toLowerCase(Locale.ROOT);
+        // A search looks through every stored place; the list only needs what it is about to show.
+        int limit = search.isEmpty() ? target + skippedRows : Integer.MAX_VALUE;
+        HashSet<String> matches = new HashSet<>(searchMatches);
         ArrayList<PlacesHistory> snapshot = new ArrayList<>(streams);
         storage.getStorageQueue().postRunnable(() -> {
-            ArrayList<TLRPC.Message> messages = new ArrayList<>();
+            PlacesStorage.RecentPage page = null;
             ArrayList<int[]> positions = new ArrayList<>();
             HashMap<String, JSONObject> metadata = new HashMap<>();
             Exception failure = null;
@@ -142,14 +152,10 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
                 for (long did : new long[]{dialog, merged}) {
                     if (did == 0 || EmergencyPasscode.isHidden(account, did)) continue;
                     pendingLocal |= PlacesStorage.drain(storage, account, did);
-                    messages.addAll(PlacesStorage.read(db, account, did, topic));
                 }
+                page = PlacesStorage.readDialog(db, account, dialog, merged, topic, limit);
                 if (SharedConfig.extendedPreviews && !DialogObject.isEncryptedDialog(dialog)) {
-                    // Place-details entries share the table under "details" keys; only link previews are wanted here.
-                    SQLiteCursor c = db.queryFinalized("SELECT url,data FROM places_meta_v1 WHERE time>" + (System.currentTimeMillis() / 1000 - 604800)
-                            + " AND url NOT LIKE 'details%'");
-                    try { while (c.next()) metadata.put(c.stringValue(0), new JSONObject(c.stringValue(1))); }
-                    finally { c.dispose(); }
+                    PlacesStorage.loadPreviews(db, page.messages, metadata);
                 }
                 if (restore && search.isEmpty()) {
                     for (PlacesHistory stream : snapshot) {
@@ -161,6 +167,12 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
             } catch (Exception e) { storage.checkSQLException(e); failure = e; }
             boolean failed = failure != null;
             final boolean localMore = pendingLocal;
+            final boolean truncated = !failed && page.rows >= limit;
+            final ArrayList<TLRPC.Message> messages = failed ? new ArrayList<>() : page.messages;
+            // Parsing links and laying out messages is too slow for the UI thread on every page,
+            // and must not hold up the storage queue either.
+            Utilities.stageQueue.postRunnable(() -> {
+            final ArrayList<PlaceEntry> loaded = buildEntries(messages, metadata, search, matches);
             AndroidUtilities.runOnUIThread(() -> {
                 if (closed || token != generation) return;
                 busy = false;
@@ -180,37 +192,79 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
                     }
                 }
                 entries.clear();
-                HashSet<String> seen = new HashSet<>();
-                for (TLRPC.Message message : messages) {
-                    if (EmergencyPasscode.isHidden(account, message.dialog_id)) continue;
-                    if (message.dialog_id == UserConfig.getInstance(account).getClientUserId()
-                            && EmergencyPasscode.isHidden(account, MessageObject.getSavedDialogId(message.dialog_id, message))) continue;
-                    PlaceEntry entry = new PlaceEntry(new MessageObject(account, message, false, true));
-                    for (Place place : entry.places) {
-                        JSONObject cached = metadata.get(place.originalUrl);
-                        if (cached != null && !place.spoiler) PlacesResolver.apply(place, cached);
-                    }
-                    String searchable = message.message == null ? "" : message.message;
-                    for (Place p : entry.places) {
-                        searchable += " " + p.displayTitle() + " " + p.providerName();
-                        if (p.address != null) searchable += " " + p.address;
-                    }
-                    if (!entry.places.isEmpty() && seen.add(entry.key()) && (search.isEmpty()
-                            || searchMatches.contains(entry.key()) || searchable.toLowerCase(Locale.ROOT).contains(search))) entries.add(entry);
+                for (PlaceEntry entry : loaded) {
+                    // Checked again: the emergency code may have been entered during the read.
+                    if (!isHidden(entry.message.messageOwner)) entries.add(entry);
                 }
-                Collections.sort(entries, NEWEST_FIRST);
                 PlacesHistory next = nextStream();
-                // Don't stop at a page full of ordinary links. Scan until the merged frontier
-                // has passed the desired destination, or every stream reports an empty page.
-                boolean enough = entries.size() >= target && (next == null
-                        || entries.get(target - 1).message.messageOwner.date > next.date);
-                boolean need = next != null && !enough;
-                state = next == null ? (entries.isEmpty() ? State.EMPTY : State.END) : State.READY;
+                state = next == null && !truncated ? (entries.isEmpty() ? State.EMPTY : State.END) : State.READY;
                 listener.run();
-                if (localMore) read(false, continueLoading);
-                else if (continueLoading && need) fetch(next);
+                if (localMore) {
+                    read(false, continueLoading);
+                    return;
+                }
+                if (!continueLoading) return;
+                int lastDate = entries.size() >= target ? entries.get(target - 1).message.messageOwner.date : 0;
+                switch (nextStep(entries.size(), target, truncated, lastDate, next)) {
+                    case READ:
+                        skippedRows += PAGE;
+                        read(false, true);
+                        break;
+                    case FETCH:
+                        fetch(next);
+                        break;
+                }
+            });
             });
         });
+    }
+
+    enum Step { NONE, READ, FETCH }
+
+    /**
+     * Local rows come first, then the server. A page full of ordinary links does not end the
+     * search: it goes on until the merged frontier has passed the last wanted entry or every
+     * stream reports an empty page.
+     */
+    static Step nextStep(int size, int target, boolean truncated, int lastDate, PlacesHistory next) {
+        if (size < target && truncated) return Step.READ;
+        if (next == null || size >= target && lastDate > next.date) return Step.NONE;
+        return Step.FETCH;
+    }
+
+    private boolean isHidden(TLRPC.Message message) {
+        return EmergencyPasscode.isHidden(account, message.dialog_id)
+                || message.dialog_id == UserConfig.getInstance(account).getClientUserId()
+                && EmergencyPasscode.isHidden(account, MessageObject.getSavedDialogId(message.dialog_id, message));
+    }
+
+    private ArrayList<PlaceEntry> buildEntries(ArrayList<TLRPC.Message> messages, HashMap<String, JSONObject> metadata,
+                                               String search, HashSet<String> matches) {
+        ArrayList<PlaceEntry> result = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        for (TLRPC.Message message : messages) {
+            if (isHidden(message)) continue;
+            PlaceEntry entry;
+            try {
+                entry = new PlaceEntry(new MessageObject(account, message, false, true));
+            } catch (RuntimeException e) {
+                FileLog.e(e);
+                continue;
+            }
+            for (Place place : entry.places) {
+                JSONObject cached = metadata.get(place.originalUrl);
+                if (cached != null && !place.spoiler) PlacesResolver.apply(place, cached);
+            }
+            StringBuilder searchable = new StringBuilder(message.message == null ? "" : message.message);
+            for (Place place : entry.places) {
+                searchable.append(' ').append(place.displayTitle()).append(' ').append(place.providerName());
+                if (place.address != null) searchable.append(' ').append(place.address);
+            }
+            if (!entry.places.isEmpty() && seen.add(entry.key()) && (search.isEmpty() || matches.contains(entry.key())
+                    || searchable.toString().toLowerCase(Locale.ROOT).contains(search))) result.add(entry);
+        }
+        Collections.sort(result, NEWEST_FIRST);
+        return result;
     }
 
     private PlacesHistory nextStream() { return PlacesHistory.next(streams); }
@@ -281,21 +335,10 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
             storage.getStorageQueue().postRunnable(() -> {
                 boolean accepted = false, failed = false;
                 try {
-                    SQLiteDatabase db = storage.getDatabase();
-                    if (epoch == PlacesStorage.deletionEpoch(db)) {
-                        db.beginTransaction();
-                        try {
-                            for (TLRPC.Message m : res.messages) {
-                                // The stored copy may be newer than the answer; the next read drains it.
-                                if (PlacesStorage.queueLocalCopy(db, m)) continue;
-                                long messageTopic = topic != 0 ? topic : MessageObject.getTopicId(account, m, storage.getForumTypeFlags(stream.dialog));
-                                PlacesStorage.put(db, m, messageTopic);
-                            }
-                            if (persist) PlacesStorage.saveCursor(db, stream.dialog, topic, stream.kind, nextOffset, nextDate, done, next.head);
-                            else if (stream.refresh && done) db.executeFast("UPDATE places_state_v1 SET head=MAX(head," + next.head + ") WHERE uid=" + stream.dialog + " AND topic=" + topic + " AND stream=" + stream.kind).stepThis().dispose();
-                        } finally { db.commitTransaction(); }
-                        accepted = true;
-                    }
+                    accepted = PlacesStorage.writeSearchPage(storage, account, res.messages, topic, epoch, false, db -> {
+                        if (persist) PlacesStorage.saveCursor(db, stream.dialog, topic, stream.kind, nextOffset, nextDate, done, next.head);
+                        else if (stream.refresh && done) db.executeFast("UPDATE places_state_v1 SET head=MAX(head," + next.head + ") WHERE uid=" + stream.dialog + " AND topic=" + topic + " AND stream=" + stream.kind).stepThis().dispose();
+                    }) != PlacesStorage.PageWrite.STALE;
                 } catch (Exception e) { storage.checkSQLException(e); failed = true; }
                 final boolean saved = accepted, failure = failed;
                 AndroidUtilities.runOnUIThread(() -> {
@@ -332,6 +375,14 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
 
     private final Runnable refresh = () -> { if (initialized && !closed) { cancel(); read(false, true); } };
     @Override public void didReceivedNotification(int id, int account, Object... args) {
+        if (id == NotificationCenter.dialogsNeedReload) {
+            // Posted for every message of the account; here it only matters for hidden chats.
+            // Restarting on each one cancelled the request in flight and stalled busy accounts.
+            long version = hiddenVersion();
+            if (version == hiddenVersion) return;
+            hiddenVersion = version;
+        }
+        if (id == NotificationCenter.messagesDeleted && !mayAffect(dialog, merged, args)) return;
         if (id != NotificationCenter.messagesDeleted && args.length > 0 && args[0] instanceof Long
                 && (Long) args[0] != dialog && (Long) args[0] != merged) return;
         if ((id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.replaceMessagesObjects)
@@ -364,6 +415,19 @@ public final class PlacesRepository implements NotificationCenter.NotificationCe
         AndroidUtilities.cancelRunOnUIThread(refresh);
         AndroidUtilities.runOnUIThread(refresh, 150);
     }
+
+    private static long hiddenVersion() {
+        return EmergencyPasscode.emergencyModeActive ? 31L * EmergencyPasscode.emergencyHiddenChats.hashCode() + 1 : 0;
+    }
+
+    /** messagesDeleted carries (ids, channelId, scheduled): channelId is 0 outside of channels. */
+    static boolean mayAffect(long dialog, long merged, Object... args) {
+        if (args.length > 2 && Boolean.TRUE.equals(args[2])) return false;
+        if (args.length < 2 || !(args[1] instanceof Long) || (Long) args[1] == 0) return true;
+        long channel = -Math.abs((Long) args[1]);
+        return channel == dialog || channel == merged;
+    }
+
     public void close() {
         closed = true; cancel();
         AndroidUtilities.cancelRunOnUIThread(refresh);

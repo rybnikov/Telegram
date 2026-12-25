@@ -255,32 +255,18 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
                                  ArrayList<TLRPC.Message> messages, long epoch) {
         boolean lastChance = stream.staleAttempts >= MAX_PAGE_WRITE_ATTEMPTS;
         storage.getStorageQueue().postRunnable(() -> {
-            boolean accepted = false, failed = false, queuedLocal = false;
+            PlacesStorage.PageWrite written = PlacesStorage.PageWrite.STALE;
+            boolean failed = false;
             try {
-                SQLiteDatabase db = storage.getDatabase();
-                boolean current = epoch == PlacesStorage.deletionEpoch(db);
-                if (started && token == historyGeneration && (current || lastChance)) {
-                    db.beginTransaction();
-                    try {
-                        for (TLRPC.Message message : messages) {
-                            if (PlacesStorage.queueLocalCopy(db, message)) {
-                                queuedLocal = true;
-                            } else if (current) {
-                                long topic = MessageObject.getTopicId(account, message,
-                                        storage.getForumTypeFlags(message.dialog_id));
-                                PlacesStorage.put(db, message, topic);
-                            }
-                        }
-                    } finally {
-                        db.commitTransaction();
-                    }
-                    accepted = true;
+                if (started && token == historyGeneration) {
+                    written = PlacesStorage.writeSearchPage(storage, account, messages, 0, epoch, lastChance, null);
                 }
             } catch (Exception e) {
                 storage.checkSQLException(e);
                 failed = true;
             }
-            boolean saved = accepted, failure = failed, drain = queuedLocal;
+            boolean saved = written != PlacesStorage.PageWrite.STALE, failure = failed;
+            boolean drain = written == PlacesStorage.PageWrite.QUEUED_LOCAL;
             AndroidUtilities.runOnUIThread(() -> {
                 if (!started || token != historyGeneration) return;
                 if (failure) { failGlobal(stream, token); return; }
@@ -532,7 +518,7 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
                 page = PlacesStorage.readRecent(db, account, READ_LIMIT, after);
                 loadMissingChats(page.messages, chats, missingChats);
                 // Link previews for this page's URLs only, not the whole week-long cache.
-                if (SharedConfig.extendedPreviews) loadPreviews(db, page.messages, metadata);
+                if (SharedConfig.extendedPreviews) PlacesStorage.loadPreviews(db, page.messages, metadata);
             } catch (Exception e) {
                 storage.checkSQLException(e);
                 failed = true;
@@ -757,42 +743,6 @@ final class AutoPlacesRepository implements NotificationCenter.NotificationCente
                 && !EmergencyPasscode.isHidden(account, item.dialogId)
                 && ConnectionsManager.getInstance(account).getConnectionState()
                 != ConnectionsManager.ConnectionStateWaitingForNetwork;
-    }
-
-    /** Storage queue only. */
-    private static void loadPreviews(SQLiteDatabase db, ArrayList<TLRPC.Message> messages,
-                                     HashMap<String, JSONObject> out) throws Exception {
-        ArrayList<String> urls = new ArrayList<>();
-        for (TLRPC.Message message : messages) {
-            for (Place place : PlaceExtractor.extract(message)) {
-                if (place.originalUrl != null && !out.containsKey(place.originalUrl) && !urls.contains(place.originalUrl)) {
-                    urls.add(place.originalUrl);
-                }
-            }
-        }
-        long since = System.currentTimeMillis() / 1000 - 604800;
-        for (int start = 0; start < urls.size(); start += 100) {
-            List<String> chunk = urls.subList(start, Math.min(urls.size(), start + 100));
-            StringBuilder sql = new StringBuilder("SELECT url,data FROM places_meta_v1 WHERE time>? AND url IN (");
-            Object[] args = new Object[chunk.size() + 1];
-            args[0] = since;
-            for (int i = 0; i < chunk.size(); i++) {
-                sql.append(i == 0 ? "?" : ",?");
-                args[i + 1] = chunk.get(i);
-            }
-            SQLiteCursor cursor = db.queryFinalized(sql.append(')').toString(), args);
-            try {
-                while (cursor.next()) {
-                    try {
-                        out.put(cursor.stringValue(0), new JSONObject(cursor.stringValue(1)));
-                    } catch (org.json.JSONException ignore) {
-                        // A corrupt preview only loses its enrichment.
-                    }
-                }
-            } finally {
-                cursor.dispose();
-            }
-        }
     }
 
     /** Storage queue only: the seed skips channels the reader would discard anyway. */
