@@ -1,5 +1,8 @@
 package org.telegram.messenger;
 
+import android.os.SystemClock;
+import android.text.TextUtils;
+
 import androidx.collection.LongSparseArray;
 
 import org.telegram.SQLite.SQLiteCursor;
@@ -24,10 +27,9 @@ class ShareTargetRanker extends BaseController {
     private static final double SHORT_TERM_OPEN_WEIGHT = 0.60;
     private static final double SHORT_TERM_SEND_WEIGHT = 0.25;
     private static final double SHORT_TERM_SESSION_OPEN_WEIGHT = 0.15;
-    private static final double REMOTE_ALPHA_WITHOUT_LOCAL = 0.35;
-    private static final double REMOTE_ALPHA_BASE = 0.10;
-    private static final double REMOTE_ALPHA_RANGE = 0.25;
-    private static final double LOCAL_CONFIDENCE_LOG_BASE = Math.log(4.0);
+    // Server hints lag behind and ignore what this device knows, so they only fill free slots.
+    private static final double REMOTE_WEIGHT = 0.05;
+    private static final double SHARE_WEIGHT = 0.50;
     private static final double SESSION_ALPHA_BASE = 0.15;
     private static final double SESSION_ALPHA_OPEN_BONUS = 0.20;
     private static final double SESSION_ALPHA_SEND_BONUS = 0.20;
@@ -40,14 +42,31 @@ class ShareTargetRanker extends BaseController {
     private static final int OPEN_DECAY_WINDOW = 10 * 60;
     private static final int SESSION_GATE_WINDOW = 10 * 60;
     private static final int SESSION_GATE_HALF_LIFE = 30 * 60;
-    private static final int PENDING_SHARE_TTL = 2 * 60;
+    // Outweighs a chat used heavily every day right after a send, and is gone the next day.
+    private static final double RECENT_SEND_WEIGHT = 6.0;
+    private static final int RECENT_SEND_DECAY_WINDOW = 3 * 60 * 60;
+    // Shares are recorded when the upload finishes, so this must outlast a large video.
+    private static final int PENDING_SHARE_TTL = 10 * 60;
+    private static final int DAY = 24 * 60 * 60;
+    private static final int HISTORY_LOOKBACK = 30 * DAY;
+    private static final int HISTORY_DECAY_WINDOW = 5 * DAY;
+    private static final int HISTORY_FULL_DAY_MESSAGES = 20;
+    private static final double HISTORY_ACTIVE_DAY_WEIGHT = 0.40;
+    private static final long HISTORY_REFRESH_INTERVAL = 30 * 60 * 1000L;
     private static final int REMOTE_HINT_WEIGHTED_LIMIT = 20;
     private static final int BOOTSTRAP_LIMIT = 64;
     private static final int BOOTSTRAP_LOOKBACK = 30 * 24 * 60 * 60;
 
+    private static final History NO_HISTORY = new History(0, 0);
+
     private final Object sync = new Object();
     private final LongSparseArray<Entry> entries = new LongSparseArray<>();
     private final LongSparseArray<Long> pendingShare = new LongSparseArray<>();
+
+    /** Activity per dialog from messages the user sent from any device. */
+    private HashMap<Long, History> history = new HashMap<>();
+    private long historyLoadTime;
+    private final ArrayList<Runnable> onLoaded = new ArrayList<>();
 
     private boolean loaded;
     private boolean loading;
@@ -120,7 +139,26 @@ class ShareTargetRanker extends BaseController {
         return shareEvent;
     }
 
-    public ArrayList<RankedDialog> getTopDialogs(int limit, List<TLRPC.TL_topPeer> remoteHints) {
+    /** Runs the callback once local signals are in memory: inline if they already are, else on the UI thread. */
+    public void runWhenLoaded(Runnable callback) {
+        synchronized (sync) {
+            if (!loaded || isHistoryStaleLocked()) {
+                onLoaded.add(callback);
+                callback = null;
+            }
+        }
+        if (callback != null) {
+            callback.run();
+        } else {
+            ensureLoaded();
+        }
+    }
+
+    /**
+     * @param includeOpens count recently opened chats. Leave off for rankings that outlive the
+     *                     session, such as published system shortcuts.
+     */
+    public ArrayList<RankedDialog> getTopDialogs(int limit, List<TLRPC.TL_topPeer> remoteHints, boolean includeOpens) {
         ensureLoaded();
         if (limit <= 0) {
             return new ArrayList<>();
@@ -128,13 +166,16 @@ class ShareTargetRanker extends BaseController {
         int now = now();
         HashMap<Long, Double> remoteScores = buildRemoteScores(remoteHints);
         HashSet<Long> candidates = new HashSet<>();
+        HashMap<Long, History> historyScores;
         synchronized (sync) {
+            historyScores = history;
             pruneExpiredPendingSharesLocked(now);
             for (int i = 0; i < entries.size(); i++) {
                 candidates.add(entries.keyAt(i));
             }
         }
         candidates.addAll(remoteScores.keySet());
+        candidates.addAll(historyScores.keySet());
 
         ArrayList<RankedDialog> rankedDialogs = new ArrayList<>();
         for (Long did : candidates) {
@@ -145,12 +186,7 @@ class ShareTargetRanker extends BaseController {
                     entry = entry.copy();
                 }
             }
-            double longTerm = computeLongTerm(entry, now);
-            double shortTerm = computeShortTerm(entry, now);
-            double remote = remoteScores.getOrDefault(did, 0.0);
-            double alphaSession = computeSessionAlpha(entry, now);
-            double alphaRemote = computeRemoteAlpha(entry, remote);
-            double score = (1.0 - alphaSession) * ((1.0 - alphaRemote) * longTerm + alphaRemote * remote) + alphaSession * shortTerm;
+            double score = computeScore(entry, historyScores.isEmpty() ? null : historyScores.getOrDefault(did, NO_HISTORY), remoteScores.getOrDefault(did, 0.0), now, includeOpens);
             if (score <= 0) {
                 continue;
             }
@@ -196,45 +232,67 @@ class ShareTargetRanker extends BaseController {
         return rankedDialogs;
     }
 
+    private boolean isHistoryStaleLocked() {
+        return SystemClock.elapsedRealtime() - historyLoadTime > HISTORY_REFRESH_INTERVAL;
+    }
+
     private void ensureLoaded() {
+        boolean loadEntries;
         synchronized (sync) {
-            if (loaded || loading) {
+            if (loading || loaded && !isHistoryStaleLocked()) {
                 return;
             }
             loading = true;
+            loadEntries = !loaded;
         }
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             ArrayList<Entry> loadedEntries = new ArrayList<>();
+            ArrayList<TLRPC.User> users = new ArrayList<>();
+            ArrayList<TLRPC.Chat> chats = new ArrayList<>();
+            HashMap<Long, History> loadedHistory = null;
             try {
-                ensureTable();
-                SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT did, share_score, send_score, last_share_date, last_send_date, last_open_date, session_open_count, session_send_count, last_session_activity_date FROM " + TABLE_NAME);
-                while (cursor.next()) {
-                    Entry entry = new Entry(cursor.longValue(0));
-                    entry.shareScore = cursor.doubleValue(1);
-                    entry.sendScore = cursor.doubleValue(2);
-                    entry.lastShareDate = cursor.intValue(3);
-                    entry.lastSendDate = cursor.intValue(4);
-                    entry.lastOpenDate = cursor.intValue(5);
-                    entry.sessionOpenCount = cursor.intValue(6);
-                    entry.sessionSendCount = cursor.intValue(7);
-                    entry.lastSessionActivityDate = cursor.intValue(8);
-                    loadedEntries.add(entry);
-                }
-                cursor.dispose();
-                if (loadedEntries.isEmpty() && !getMainPrefs().getBoolean(BOOTSTRAP_PREF_KEY, false)) {
-                    loadedEntries = bootstrapEntries();
-                    if (!loadedEntries.isEmpty()) {
-                        for (Entry entry : loadedEntries) {
-                            persistInternal(entry);
-                        }
+                if (loadEntries) {
+                    ensureTable();
+                    SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT did, share_score, send_score, last_share_date, last_send_date, last_open_date, session_open_count, session_send_count, last_session_activity_date FROM " + TABLE_NAME);
+                    while (cursor.next()) {
+                        Entry entry = new Entry(cursor.longValue(0));
+                        entry.shareScore = cursor.doubleValue(1);
+                        entry.sendScore = cursor.doubleValue(2);
+                        entry.lastShareDate = cursor.intValue(3);
+                        entry.lastSendDate = cursor.intValue(4);
+                        entry.lastOpenDate = cursor.intValue(5);
+                        entry.sessionOpenCount = cursor.intValue(6);
+                        entry.sessionSendCount = cursor.intValue(7);
+                        entry.lastSessionActivityDate = cursor.intValue(8);
+                        loadedEntries.add(entry);
                     }
-                    getMainPrefs().edit().putBoolean(BOOTSTRAP_PREF_KEY, true).apply();
+                    cursor.dispose();
+                    if (loadedEntries.isEmpty() && !getMainPrefs().getBoolean(BOOTSTRAP_PREF_KEY, false)) {
+                        loadedEntries = bootstrapEntries();
+                        if (!loadedEntries.isEmpty()) {
+                            for (Entry entry : loadedEntries) {
+                                persistInternal(entry);
+                            }
+                        }
+                        getMainPrefs().edit().putBoolean(BOOTSTRAP_PREF_KEY, true).apply();
+                    }
                 }
+                loadedHistory = loadHistory();
+                HashSet<Long> dialogIds = new HashSet<>(loadedHistory.keySet());
+                for (int i = 0; i < loadedEntries.size(); i++) {
+                    dialogIds.add(loadedEntries.get(i).dialogId);
+                }
+                loadPeers(dialogIds, users, chats);
             } catch (Exception e) {
                 FileLog.e(e);
             }
             ArrayList<Entry> finalLoadedEntries = loadedEntries;
+            HashMap<Long, History> finalLoadedHistory = loadedHistory;
             AndroidUtilities.runOnUIThread(() -> {
+                // Ranked chats missing from memory would be dropped as not shareable.
+                getMessagesController().putUsers(users, true);
+                getMessagesController().putChats(chats, true);
+                ArrayList<Runnable> callbacks;
                 synchronized (sync) {
                     for (int i = 0; i < finalLoadedEntries.size(); i++) {
                         Entry loadedEntry = finalLoadedEntries.get(i);
@@ -245,11 +303,72 @@ class ShareTargetRanker extends BaseController {
                             existing.mergeFrom(loadedEntry);
                         }
                     }
+                    if (finalLoadedHistory != null) {
+                        history = finalLoadedHistory;
+                    }
+                    historyLoadTime = SystemClock.elapsedRealtime();
                     loaded = true;
                     loading = false;
+                    callbacks = new ArrayList<>(onLoaded);
+                    onLoaded.clear();
+                }
+                for (int i = 0; i < callbacks.size(); i++) {
+                    callbacks.get(i).run();
                 }
             });
         });
+    }
+
+    private void loadPeers(HashSet<Long> dialogIds, ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats) throws Exception {
+        ArrayList<Long> userIds = new ArrayList<>();
+        ArrayList<Long> chatIds = new ArrayList<>();
+        for (long dialogId : dialogIds) {
+            if (DialogObject.isUserDialog(dialogId)) {
+                userIds.add(dialogId);
+            } else {
+                chatIds.add(-dialogId);
+            }
+        }
+        if (!userIds.isEmpty()) {
+            getMessagesStorage().getUsersInternal(userIds, users);
+        }
+        if (!chatIds.isEmpty()) {
+            getMessagesStorage().getChatsInternal(TextUtils.join(",", chatIds), chats);
+        }
+    }
+
+    // Live events miss most messages sent from other devices: they arrive batched and count once.
+    private HashMap<Long, History> loadHistory() throws Exception {
+        HashMap<Long, History> result = new HashMap<>();
+        int now = now();
+        int cutoff = now - HISTORY_LOOKBACK;
+        // The unary plus keeps SQLite on the covering (uid, out, ...) index instead of reading messages.
+        SQLiteCursor cursor = getMessagesStorage().getDatabase().queryFinalized(String.format(Locale.US,
+                "SELECT m.uid, COUNT(*), MAX(m.date) FROM dialogs d CROSS JOIN messages_v2 m ON m.uid = d.did AND m.out = 1 " +
+                        "WHERE d.date >= %1$d AND +m.date >= %1$d GROUP BY m.uid, (%2$d - m.date) / %3$d",
+                cutoff, now, DAY));
+        try {
+            while (cursor.next()) {
+                long dialogId = cursor.longValue(0);
+                if (isEligibleDialogId(dialogId)) {
+                    int lastSend = cursor.intValue(2);
+                    History previous = result.getOrDefault(dialogId, NO_HISTORY);
+                    result.put(dialogId, new History(
+                            previous.score + computeActiveDay(cursor.intValue(1), now - lastSend),
+                            Math.max(previous.lastSend, lastSend)));
+                }
+            }
+        } finally {
+            cursor.dispose();
+        }
+        return result;
+    }
+
+    /** Talking on many days matters more than sending many messages on one of them. */
+    static double computeActiveDay(int messages, int age) {
+        double volume = Math.min(1.0, Math.log1p(messages) / Math.log1p(HISTORY_FULL_DAY_MESSAGES));
+        double weight = HISTORY_ACTIVE_DAY_WEIGHT + (1.0 - HISTORY_ACTIVE_DAY_WEIGHT) * volume;
+        return weight * Math.exp(-(double) Math.max(0, age) / HISTORY_DECAY_WINDOW);
     }
 
     private ArrayList<Entry> bootstrapEntries() {
@@ -345,16 +464,38 @@ class ShareTargetRanker extends BaseController {
         return remoteScores;
     }
 
-    private double computeLongTerm(Entry entry, int now) {
-        if (entry == null) {
-            return 0;
+    // Signals only ever add to the score. Averaging them would push a frequent chat down for being
+    // opened or for appearing in the remote hints, because its long-term score exceeds both.
+    // A null history means it is not available at all, so counted send events stand in for it.
+    static double computeScore(Entry entry, History history, double remote, int now, boolean includeOpens) {
+        double score = computeShares(entry, now) + computeRecentSend(entry, history, now) + REMOTE_WEIGHT * remote;
+        score += history != null ? history.score : computeSends(entry, now);
+        if (includeOpens) {
+            score += computeSessionAlpha(entry, now) * computeShortTerm(entry, now);
         }
-        double shareScore = decay(entry.shareScore, entry.lastShareDate, SHARE_HALF_LIFE, now);
-        double sendScore = decay(entry.sendScore, entry.lastSendDate, SEND_HALF_LIFE, now);
-        return Math.log1p(shareScore) + LONG_TERM_SEND_WEIGHT * Math.log1p(sendScore);
+        return score;
     }
 
-    private double computeShortTerm(Entry entry, int now) {
+    private static double computeRecentSend(Entry entry, History history, int now) {
+        int lastSend = entry == null ? 0 : Math.max(entry.lastShareDate, entry.lastSendDate);
+        if (history != null) {
+            lastSend = Math.max(lastSend, history.lastSend);
+        }
+        if (lastSend == 0) {
+            return 0;
+        }
+        return RECENT_SEND_WEIGHT * Math.exp(-(double) Math.max(0, now - lastSend) / RECENT_SEND_DECAY_WINDOW);
+    }
+
+    private static double computeShares(Entry entry, int now) {
+        return entry == null ? 0 : SHARE_WEIGHT * Math.log1p(decay(entry.shareScore, entry.lastShareDate, SHARE_HALF_LIFE, now));
+    }
+
+    private static double computeSends(Entry entry, int now) {
+        return entry == null ? 0 : LONG_TERM_SEND_WEIGHT * Math.log1p(decay(entry.sendScore, entry.lastSendDate, SEND_HALF_LIFE, now));
+    }
+
+    private static double computeShortTerm(Entry entry, int now) {
         if (entry == null || entry.lastSessionActivityDate == 0 || now - entry.lastSessionActivityDate > SESSION_WINDOW) {
             return 0;
         }
@@ -364,7 +505,7 @@ class ShareTargetRanker extends BaseController {
         return SHORT_TERM_OPEN_WEIGHT * recentOpen + sendComponent + openComponent;
     }
 
-    private double computeSessionAlpha(Entry entry, int now) {
+    private static double computeSessionAlpha(Entry entry, int now) {
         if (entry == null || entry.lastSessionActivityDate == 0 || now - entry.lastSessionActivityDate > SESSION_WINDOW) {
             return 0;
         }
@@ -379,17 +520,6 @@ class ShareTargetRanker extends BaseController {
         return Math.min(SESSION_ALPHA_MAX, gate) * decay;
     }
 
-    private double computeRemoteAlpha(Entry entry, double remoteScore) {
-        if (remoteScore <= 0) {
-            return 0;
-        }
-        if (entry == null) {
-            return REMOTE_ALPHA_WITHOUT_LOCAL;
-        }
-        double localConfidence = Math.min(1.0, Math.log1p(entry.shareScore + entry.sendScore) / LOCAL_CONFIDENCE_LOG_BASE);
-        return REMOTE_ALPHA_BASE + REMOTE_ALPHA_RANGE * (1.0 - localConfidence);
-    }
-
     private void resetSessionIfStale(Entry entry, int now) {
         if (entry.lastSessionActivityDate == 0 || now - entry.lastSessionActivityDate <= SESSION_WINDOW) {
             return;
@@ -398,7 +528,7 @@ class ShareTargetRanker extends BaseController {
         entry.sessionSendCount = 0;
     }
 
-    private double decay(double value, int lastTimestamp, int halfLifeSeconds, int now) {
+    private static double decay(double value, int lastTimestamp, int halfLifeSeconds, int now) {
         if (value <= 0 || lastTimestamp <= 0 || halfLifeSeconds <= 0) {
             return value;
         }
@@ -445,7 +575,17 @@ class ShareTargetRanker extends BaseController {
         return getMessagesController().getMainSettings();
     }
 
-    private static class Entry {
+    static class History {
+        final double score;
+        final int lastSend;
+
+        History(double score, int lastSend) {
+            this.score = score;
+            this.lastSend = lastSend;
+        }
+    }
+
+    static class Entry {
         final long dialogId;
         double shareScore;
         double sendScore;

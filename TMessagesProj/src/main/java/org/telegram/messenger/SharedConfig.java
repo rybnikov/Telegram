@@ -295,6 +295,7 @@ public class SharedConfig {
     public static boolean youtubeAutoSkipAds = true;
     public static boolean onlyLocalInstantView = false;
     public static boolean directShare = true;
+    public static boolean directShareSavedFirst;
     public static boolean inappCamera = true;
     public static boolean noSoundHintShowed = false;
     public static boolean streamMedia = true;
@@ -614,6 +615,7 @@ public class SharedConfig {
             youtubeAutoSkipAds = preferences.getBoolean("youtubeAutoSkipAds", true);
             onlyLocalInstantView = preferences.getBoolean("onlyLocalInstantView", BuildVars.DEBUG_PRIVATE_VERSION);
             directShare = preferences.getBoolean("direct_share", true);
+            directShareSavedFirst = preferences.getBoolean("direct_share_saved_first", false);
             shuffleMusic = preferences.getBoolean("shuffleMusic", false);
             playOrderReversed = !shuffleMusic && preferences.getBoolean("playOrderReversed", false);
             inappCamera = preferences.getBoolean("inappCamera", true);
@@ -1350,6 +1352,12 @@ public class SharedConfig {
         editor.putBoolean("direct_share", directShare);
         editor.apply();
         ShortcutManagerCompat.removeAllDynamicShortcuts(ApplicationLoader.applicationContext);
+        MediaDataController.getInstance(UserConfig.selectedAccount).buildShortcuts();
+    }
+
+    public static void toggleDirectShareSavedFirst() {
+        directShareSavedFirst = !directShareSavedFirst;
+        MessagesController.getGlobalMainSettings().edit().putBoolean("direct_share_saved_first", directShareSavedFirst).apply();
         MediaDataController.getInstance(UserConfig.selectedAccount).buildShortcuts();
     }
 

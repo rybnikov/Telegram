@@ -30,6 +30,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -44,6 +45,7 @@ import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.collection.LongSparseArray;
 import androidx.core.content.LocusIdCompat;
 import androidx.core.content.pm.ShortcutInfoCompat;
@@ -5015,6 +5017,9 @@ public class MediaDataController extends BaseController {
     public ArrayList<TLRPC.TL_topPeer> webapps = new ArrayList<>();
     private final ShareTargetRanker shareTargetRanker;
     private Runnable buildShortcutsRunnable;
+    private boolean shortcutsPublished;
+    private long lastReportedShareTarget;
+    private long lastReportedShareTargetTime;
     boolean loaded;
     boolean loading;
 
@@ -5023,19 +5028,19 @@ public class MediaDataController extends BaseController {
     private static Path roundPath;
 
     public ArrayList<TLRPC.TL_topPeer> getShareHints(int limit) {
-        return getShareHints(limit, new ArrayList<>(hints));
+        return getShareHints(limit, new ArrayList<>(hints), true);
     }
 
     public ArrayList<TLRPC.TL_topPeer> getVisibleHints() {
         return filterHiddenTopPeers(hints, getUserConfig().getClientUserId());
     }
 
-    private ArrayList<TLRPC.TL_topPeer> getShareHints(int limit, ArrayList<TLRPC.TL_topPeer> remoteHints) {
+    private ArrayList<TLRPC.TL_topPeer> getShareHints(int limit, ArrayList<TLRPC.TL_topPeer> remoteHints, boolean includeOpens) {
         ArrayList<TLRPC.TL_topPeer> result = new ArrayList<>();
         if (limit <= 0) {
             return result;
         }
-        ArrayList<ShareTargetRanker.RankedDialog> rankedDialogs = shareTargetRanker.getTopDialogs(Math.max(limit * 3, limit), remoteHints);
+        ArrayList<ShareTargetRanker.RankedDialog> rankedDialogs = shareTargetRanker.getTopDialogs(Math.max(limit * 3, limit), remoteHints, includeOpens);
         for (int i = 0; i < rankedDialogs.size() && result.size() < limit; i++) {
             ShareTargetRanker.RankedDialog rankedDialog = rankedDialogs.get(i);
             // FOLDOGRAM-DURESS: Hidden chats never become ranked share targets.
@@ -5088,14 +5093,42 @@ public class MediaDataController extends BaseController {
 
     public void recordDialogOpened(long dialogId) {
         shareTargetRanker.recordDialogOpened(dialogId);
+        // Recency fades with time, so the published order has to be refreshed between sends too.
+        buildShortcuts();
     }
 
     public void reportShareTargetUsed(long dialogId) {
-        ShortcutManagerCompat.reportShortcutUsed(ApplicationLoader.applicationContext, "did3_" + dialogId);
+        if (currentAccount != UserConfig.selectedAccount) {
+            return;
+        }
+        // An album completes as many sends as it has items; count it once.
+        long now = SystemClock.elapsedRealtime();
+        if (dialogId == lastReportedShareTarget && now - lastReportedShareTargetTime < 60 * 1000) {
+            return;
+        }
+        lastReportedShareTarget = dialogId;
+        lastReportedShareTargetTime = now;
+        // Let the pending buildShortcuts() publish the target first: unknown ids are ignored.
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                ShortcutManagerCompat.reportShortcutUsed(ApplicationLoader.applicationContext, "did3_" + dialogId);
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }, 1500);
     }
 
     public void buildShortcuts() {
         if (Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        // Without local signals the ranking degrades to remote hints and would replace a good one.
+        shareTargetRanker.runWhenLoaded(this::buildShortcutsInternal);
+    }
+
+    private void buildShortcutsInternal() {
+        // Shortcuts are app-wide and always open in the selected account.
+        if (currentAccount != UserConfig.selectedAccount) {
             return;
         }
         final ArrayList<TLRPC.TL_topPeer> hintsCopy = new ArrayList<>(hints);
@@ -5103,6 +5136,9 @@ public class MediaDataController extends BaseController {
             Utilities.globalQueue.cancelRunnable(buildShortcutsRunnable);
         }
         Utilities.globalQueue.postRunnable(buildShortcutsRunnable = () -> {
+            if (currentAccount != UserConfig.selectedAccount) {
+                return;
+            }
             try {
                 int maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(ApplicationLoader.applicationContext) - 2;
                 if (maxShortcuts <= 0) {
@@ -5110,7 +5146,7 @@ public class MediaDataController extends BaseController {
                 }
                 ArrayList<TLRPC.TL_topPeer> hintsFinal = new ArrayList<>();
                 if (SharedConfig.passcodeHash.length() <= 0) {
-                    hintsFinal.addAll(getShareHints(maxShortcuts - 2, hintsCopy));
+                    hintsFinal.addAll(getShareHints(maxShortcuts - 2, hintsCopy, false));
                     if (hintsFinal.isEmpty()) {
                         for (int a = 0; a < hintsCopy.size(); a++) {
                             // FOLDOGRAM-DURESS: Hidden chats never become direct-share shortcuts.
@@ -5121,6 +5157,9 @@ public class MediaDataController extends BaseController {
                             }
                         }
                     }
+                    if (SharedConfig.directShareSavedFirst) {
+                        putSavedMessagesFirst(hintsFinal, maxShortcuts - 2);
+                    }
                 }
                 if (SharedConfig.directShareHash == null) {
                     SharedConfig.directShareHash = UUID.randomUUID().toString();
@@ -5130,7 +5169,8 @@ public class MediaDataController extends BaseController {
                 ArrayList<String> shortcutsToUpdate = new ArrayList<>();
                 ArrayList<String> newShortcutsIds = new ArrayList<>();
                 ArrayList<String> shortcutsToDelete = new ArrayList<>();
-                HashMap<String, Integer> currentShortcutRanks = new HashMap<>();
+                ArrayList<ShortcutInfo> currentTargets = new ArrayList<>();
+                boolean categoriesChanged = false;
                 ShortcutManager shortcutManager = Build.VERSION.SDK_INT >= 25 ? ApplicationLoader.applicationContext.getSystemService(ShortcutManager.class) : null;
 
                 newShortcutsIds.add("compose");
@@ -5147,7 +5187,11 @@ public class MediaDataController extends BaseController {
                             if (!"compose".equals(id) && !id.startsWith("did3_")) {
                                 continue;
                             }
-                            currentShortcutRanks.put(id, shortcutInfo.getRank());
+                            if (!"compose".equals(id)) {
+                                currentTargets.add(shortcutInfo);
+                                Set<String> categories = shortcutInfo.getCategories();
+                                categoriesChanged |= SharedConfig.directShare != (categories != null && categories.contains(SHORTCUT_CATEGORY));
+                            }
                             if (hasLegacyShortcutCategory(shortcutInfo.getCategories())) {
                                 shortcutsToUpdate.remove(id);
                                 if (!shortcutsToDelete.contains(id)) {
@@ -5185,22 +5229,14 @@ public class MediaDataController extends BaseController {
                         }
                     }
                 }
-                boolean rankChanged = false;
-                if (shortcutManager != null) {
-                    for (int a = 0; a < hintsFinal.size(); a++) {
-                        String id = "did3_" + MessageObject.getPeerId(hintsFinal.get(a).peer);
-                        Integer currentRank = currentShortcutRanks.get(id);
-                        if (currentRank == null || currentRank != 1 + a) {
-                            rankChanged = true;
-                            break;
-                        }
-                    }
-                    Integer composeRank = currentShortcutRanks.get("compose");
-                    if (composeRank != null && composeRank != 0) {
-                        rankChanged = true;
-                    }
+                // The system renumbers ranks around notification shortcuts, so only the order is comparable.
+                Collections.sort(currentTargets, (lhs, rhs) -> Integer.compare(lhs.getRank(), rhs.getRank()));
+                boolean orderChanged = shortcutManager != null && currentTargets.size() != hintsFinal.size();
+                for (int a = 0; a < currentTargets.size() && !orderChanged; a++) {
+                    orderChanged = !currentTargets.get(a).getId().equals("did3_" + MessageObject.getPeerId(hintsFinal.get(a).peer));
                 }
-                if (newShortcutsIds.isEmpty() && shortcutsToDelete.isEmpty() && !rankChanged) {
+                // Publish at least once per process to pick up new names and avatars.
+                if (shortcutsPublished && newShortcutsIds.isEmpty() && shortcutsToDelete.isEmpty() && !orderChanged && !categoriesChanged) {
                     return;
                 }
                 if (!shortcutsToDelete.isEmpty()) {
@@ -5219,7 +5255,14 @@ public class MediaDataController extends BaseController {
                         .setRank(0)
                         .setIntent(intent)
                         .build();
-                publishShortcut(shortcut, "compose", shortcutsToUpdate.contains("compose"));
+                // Publish as one batch. pushDynamicShortcut() also reports usage, and the system keeps only
+                // the first report every few seconds: "compose" took it and real sends were dropped.
+                ArrayList<ShortcutInfo> shortcutsToPublish = new ArrayList<>();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    shortcutsToPublish.add(shortcut.toShortcutInfo());
+                } else {
+                    publishShortcut(shortcut, shortcutsToUpdate.contains("compose"));
+                }
 
 
                 HashSet<String> category = new HashSet<>(1);
@@ -5334,7 +5377,7 @@ public class MediaDataController extends BaseController {
                             }
                             builder.setPersons(new Person[]{personBuilder.build()});
 
-                            publishShortcut(builder.build(), shortcutsToUpdate.contains(id), shortcutManager);
+                            shortcutsToPublish.add(builder.build());
                             continue;
                         }
                     }
@@ -5365,40 +5408,77 @@ public class MediaDataController extends BaseController {
                         compatBuilder.setIcon(IconCompat.createWithResource(ApplicationLoader.applicationContext, R.drawable.shortcut_user));
                     }
 
-                    publishShortcut(compatBuilder.build(), id, shortcutsToUpdate.contains(id));
+                    publishShortcut(compatBuilder.build(), shortcutsToUpdate.contains(id));
                 }
-            } catch (Throwable ignore) {
-
+                if (Build.VERSION.SDK_INT >= 29 && shortcutManager != null) {
+                    makeRoomForShortcuts(shortcutManager, shortcutsToPublish);
+                    shortcutsPublished = shortcutManager.addDynamicShortcuts(shortcutsToPublish);
+                } else {
+                    shortcutsPublished = true;
+                }
+            } catch (Throwable e) {
+                FileLog.e(e);
             }
         }, 300);
+    }
+
+    private void putSavedMessagesFirst(ArrayList<TLRPC.TL_topPeer> targets, int limit) {
+        long selfId = getUserConfig().getClientUserId();
+        // FOLDOGRAM-DURESS: A hidden Saved Messages chat stays hidden here too.
+        if (limit <= 0 || !isShareableShortcutDialog(selfId) || EmergencyPasscode.isHidden(currentAccount, selfId)) {
+            return;
+        }
+        for (int a = targets.size() - 1; a >= 0; a--) {
+            if (MessageObject.getPeerId(targets.get(a).peer) == selfId) {
+                targets.remove(a);
+            }
+        }
+        while (targets.size() >= limit) {
+            targets.remove(targets.size() - 1);
+        }
+        TLRPC.TL_topPeer self = new TLRPC.TL_topPeer();
+        self.peer = createPeerForDialog(selfId);
+        targets.add(0, self);
     }
 
     private boolean hasLegacyShortcutCategory(Set<String> categories) {
         return categories != null && categories.contains(LEGACY_SHORTCUT_CATEGORY);
     }
 
-    private void publishShortcut(ShortcutInfoCompat shortcut, String id, boolean updateExisting) {
+    private void publishShortcut(ShortcutInfoCompat shortcut, boolean updateExisting) {
         ArrayList<ShortcutInfoCompat> shortcuts = new ArrayList<>(1);
         shortcuts.add(shortcut);
-        if (Build.VERSION.SDK_INT >= 30 && updateExisting) {
-            ShortcutManagerCompat.pushDynamicShortcut(ApplicationLoader.applicationContext, shortcut);
-        } else if (updateExisting) {
+        if (updateExisting) {
             ShortcutManagerCompat.updateShortcuts(ApplicationLoader.applicationContext, shortcuts);
         } else {
             ShortcutManagerCompat.addDynamicShortcuts(ApplicationLoader.applicationContext, shortcuts);
         }
     }
 
-    private void publishShortcut(ShortcutInfo shortcut, boolean updateExisting, ShortcutManager shortcutManager) {
-        ArrayList<ShortcutInfo> shortcuts = new ArrayList<>(1);
-        shortcuts.add(shortcut);
-        if (Build.VERSION.SDK_INT >= 30 && updateExisting) {
-            shortcutManager.pushDynamicShortcut(shortcut);
-        } else if (updateExisting && Build.VERSION.SDK_INT >= 25) {
-            shortcutManager.updateShortcuts(shortcuts);
-        } else if (Build.VERSION.SDK_INT >= 25) {
-            shortcutManager.addDynamicShortcuts(shortcuts);
+    // Notification shortcuts share the same system limit, and addDynamicShortcuts throws past it.
+    // Posted notifications keep their cached shortcut after it stops being dynamic.
+    @RequiresApi(api = Build.VERSION_CODES.Q)
+    private void makeRoomForShortcuts(ShortcutManager shortcutManager, ArrayList<ShortcutInfo> shortcuts) {
+        HashSet<String> ownIds = new HashSet<>();
+        for (int a = 0; a < shortcuts.size(); a++) {
+            ownIds.add(shortcuts.get(a).getId());
         }
+        ArrayList<ShortcutInfo> others = new ArrayList<>();
+        for (ShortcutInfo info : shortcutManager.getDynamicShortcuts()) {
+            if (!ownIds.contains(info.getId())) {
+                others.add(info);
+            }
+        }
+        int overflow = others.size() + shortcuts.size() - shortcutManager.getMaxShortcutCountPerActivity();
+        if (overflow <= 0) {
+            return;
+        }
+        Collections.sort(others, (lhs, rhs) -> Long.compare(lhs.getLastChangedTimestamp(), rhs.getLastChangedTimestamp()));
+        ArrayList<String> idsToRemove = new ArrayList<>();
+        for (int a = 0; a < Math.min(overflow, others.size()); a++) {
+            idsToRemove.add(others.get(a).getId());
+        }
+        shortcutManager.removeDynamicShortcuts(idsToRemove);
     }
 
     private boolean isShareableShortcutDialog(long dialogId) {
@@ -5813,7 +5893,7 @@ public class MediaDataController extends BaseController {
             }
             double dtFinal = dt;
             AndroidUtilities.runOnUIThread(() -> {
-                boolean shareEvent = shareTargetRanker.recordSuccessfulSend(dialogId);
+                shareTargetRanker.recordSuccessfulSend(dialogId);
                 TLRPC.TL_topPeer peer = null;
                 for (int a = 0; a < hints.size(); a++) {
                     TLRPC.TL_topPeer p = hints.get(a);
@@ -5839,9 +5919,7 @@ public class MediaDataController extends BaseController {
 
                 savePeer(dialogId, 0, peer.rating);
                 buildShortcuts();
-                if (shareEvent) {
-                    reportShareTargetUsed(dialogId);
-                }
+                reportShareTargetUsed(dialogId);
 
                 getNotificationCenter().postNotificationName(NotificationCenter.reloadHints);
             });

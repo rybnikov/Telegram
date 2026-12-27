@@ -356,15 +356,20 @@ resolves to the stable Foldogram package.
 
 ## share-shortcuts
 
-Human explanation: Foldogram ranks Android direct-share shortcuts with local
-share/send/open signals instead of relying only on upstream remote hints. The
+Human explanation: Foldogram ranks Android direct-share shortcuts with the last
+30 days of sent messages in the local database plus local share/send/open signals instead of relying only on upstream remote hints. The
 ranker stores local scores, blends them with remote hints, and feeds both the
 share sheet and dynamic shortcut publication.
 
 Invariant: Share target ranking remains backed by `ShareTargetRanker`, local
 share/send/open events update the ranker, `MediaDataController.getShareHints`
 uses ranked dialogs, and Android dynamic shortcuts are reported/updated with the
-ranked results.
+ranked results. Only the selected account publishes, and only after local signals
+are loaded. Shortcuts are published with one `addDynamicShortcuts` batch, never
+with `pushDynamicShortcut`, which also reports usage: the system keeps only the
+first report every few seconds, so `compose` displaced the chat actually used.
+Usage is reported only for actual sends. The optional "Saved Messages First"
+setting pins that chat to the first published slot.
 
 Conflict policy: If upstream rewrites share hints or shortcut publication,
 preserve the local ranking invariant or prove upstream now provides an equivalent
@@ -372,7 +377,7 @@ ranker. Do not remove `ShareTargetRanker` as unused if `MediaDataController`
 still owns share hints and dynamic shortcuts.
 
 ```json
-{"id":"share-shortcuts","criticality":"med","anchors":[{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"class ShareTargetRanker extends BaseController"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"private static final String TABLE_NAME = \"share_hints_v1\""},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"public ArrayList<RankedDialog> getTopDialogs"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"public boolean recordSuccessfulSend(long dialogId)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker = new ShareTargetRanker(num)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"private final ShareTargetRanker shareTargetRanker"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker.getTopDialogs"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker.recordSuccessfulSend(dialogId)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"ShortcutManagerCompat.reportShortcutUsed"}],"tests":["MergeRegressionCanaryTest"]}
+{"id":"share-shortcuts","criticality":"med","anchors":[{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"class ShareTargetRanker extends BaseController"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"private static final String TABLE_NAME = \"share_hints_v1\""},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"public ArrayList<RankedDialog> getTopDialogs"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/ShareTargetRanker.java","contains":"public boolean recordSuccessfulSend(long dialogId)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker = new ShareTargetRanker(num)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"private final ShareTargetRanker shareTargetRanker"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker.getTopDialogs"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker.recordSuccessfulSend(dialogId)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"ShortcutManagerCompat.reportShortcutUsed"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shareTargetRanker.runWhenLoaded(this::buildShortcutsInternal)"},{"path":"TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java","contains":"shortcutManager.addDynamicShortcuts(shortcutsToPublish)"}],"tests":["MergeRegressionCanaryTest","ShareTargetRankerTest"]}
 ```
 
 ## ci-release

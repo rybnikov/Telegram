@@ -289,4 +289,6 @@
     <string name="ChecklistLimits">Достигнут лимит чек-листа. Сократите заголовок, текст или количество пунктов.</string>
     <string name="ChecklistForget">Сбросить запомненные правки</string>
     <string name="ChecklistForgetConfirm">Удалить правки чек-листов, запомненные на этом устройстве для этого аккаунта?</string>
+    <string name="DirectShareSavedFirst">Избранное первым</string>
+    <string name="DirectShareSavedFirstInfo">Ставить «Избранное» перед другими чатами в меню «Поделиться»</string>
 </resources>

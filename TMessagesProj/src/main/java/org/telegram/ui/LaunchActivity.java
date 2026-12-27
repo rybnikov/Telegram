@@ -1545,6 +1545,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             showTosActivity(account, UserConfig.getInstance(account).unacceptedTermsOfService);
         }
         updateCurrentConnectionState(currentAccount);
+        // Share targets belong to the selected account.
+        MediaDataController.getInstance(account).buildShortcuts();
 
         switchingAccount = false;
     }
