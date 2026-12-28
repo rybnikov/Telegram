@@ -3711,7 +3711,8 @@ public class NotificationsController extends BaseController implements Notificat
             return null;
         }
         try {
-            String id = "ndid_" + did;
+            String shareTargetId = getMediaDataController().getPublishedShareTarget(did);
+            String id = shareTargetId != null ? shareTargetId : "ndid_" + did;
 
             Intent shortcutIntent = new Intent(ApplicationLoader.applicationContext, OpenChatReceiver.class);
             shortcutIntent.setAction("com.tmessages.openchat" + Math.random() + Integer.MAX_VALUE);
@@ -3738,7 +3739,9 @@ public class NotificationsController extends BaseController implements Notificat
                 }
             }
             ShortcutInfoCompat shortcut = shortcutBuilder.build();
-            ShortcutManagerCompat.pushDynamicShortcut(ApplicationLoader.applicationContext, shortcut);
+            if (shareTargetId == null) {
+                ShortcutManagerCompat.pushDynamicShortcut(ApplicationLoader.applicationContext, shortcut);
+            }
             builder.setShortcutInfo(shortcut);
             Intent intent = new Intent(ApplicationLoader.applicationContext, BubbleActivity.class);
             intent.setAction("com.tmessages.openchat" + Math.random() + Integer.MAX_VALUE);
@@ -3769,7 +3772,8 @@ public class NotificationsController extends BaseController implements Notificat
             } else {
                 builder.setBubbleMetadata(null);
             }
-            return id;
+            // The caller unpublishes the returned shortcut; a share target has to stay.
+            return shareTargetId == null ? id : null;
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -5860,6 +5864,10 @@ public class NotificationsController extends BaseController implements Notificat
             if (!unsupportedNotificationShortcut() && !ids.isEmpty()) {
                 ShortcutManagerCompat.removeDynamicShortcuts(ApplicationLoader.applicationContext, ids);
             }
+        }
+        if (!holders.isEmpty()) {
+            // The system attaches the posted notifications to share targets asynchronously; ranks depend on it.
+            AndroidUtilities.runOnUIThread(() -> getMediaDataController().buildShortcuts(), 2000);
         }
     }
 

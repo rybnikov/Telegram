@@ -26,7 +26,6 @@ import android.webkit.WebView;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
-import androidx.core.content.pm.ShortcutManagerCompat;
 
 import org.json.JSONObject;
 import org.telegram.utils.proxy.ProxySettings;
@@ -1351,7 +1350,7 @@ public class SharedConfig {
         SharedPreferences.Editor editor = preferences.edit();
         editor.putBoolean("direct_share", directShare);
         editor.apply();
-        ShortcutManagerCompat.removeAllDynamicShortcuts(ApplicationLoader.applicationContext);
+        // Republishing updates the category. Removing the shortcuts would also erase their share history.
         MediaDataController.getInstance(UserConfig.selectedAccount).buildShortcuts();
     }
 

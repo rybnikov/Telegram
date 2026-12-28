@@ -371,6 +371,12 @@ first report every few seconds, so `compose` displaced the chat actually used.
 Usage is reported only for actual sends. The optional "Saved Messages First"
 setting pins that chat to the first published slot.
 
+The share sheet picks the lowest shortcut ranks across all apps, so rank 0 must
+belong to a chat (`compose` goes last). Notifications of a published share target
+reuse its `did3_` shortcut; the top held ones are kept non-dynamic, which gives
+them rank 0. Never call `removeAllDynamicShortcuts` to refresh the targets: the
+system erases the share history of every removed shortcut.
+
 Conflict policy: If upstream rewrites share hints or shortcut publication,
 preserve the local ranking invariant or prove upstream now provides an equivalent
 ranker. Do not remove `ShareTargetRanker` as unused if `MediaDataController`

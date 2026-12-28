@@ -96,4 +96,13 @@ public final class ShareTargetRankerTest {
     private static double score(ShareTargetRanker.Entry entry, double remote, boolean includeOpens) {
         return ShareTargetRanker.computeScore(entry, null, remote, NOW, includeOpens);
     }
+
+    @Test
+    public void onlyTopTargetsHeldByNotificationsFloat() {
+        java.util.List<String> targets = java.util.Arrays.asList("self", "alina", "igor", "mama");
+        java.util.Set<String> cached = new java.util.HashSet<>(java.util.Arrays.asList("alina", "igor", "mama", "other"));
+        org.junit.Assert.assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("alina", "igor")),
+                ShareTargetRanker.getShortcutsToFloat(targets, cached));
+        org.junit.Assert.assertTrue(ShareTargetRanker.getShortcutsToFloat(targets, new java.util.HashSet<>()).isEmpty());
+    }
 }

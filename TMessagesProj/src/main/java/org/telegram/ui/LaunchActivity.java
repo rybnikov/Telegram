@@ -1947,7 +1947,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             try {
                                 String id = intent.getExtras().getString(ShortcutManagerCompat.EXTRA_SHORTCUT_ID);
                                 if (id != null) {
-                                    List<ShortcutInfoCompat> list = ShortcutManagerCompat.getDynamicShortcuts(ApplicationLoader.applicationContext);
+                                    List<ShortcutInfoCompat> list = ShortcutManagerCompat.getShortcuts(ApplicationLoader.applicationContext, ShortcutManagerCompat.FLAG_MATCH_DYNAMIC | ShortcutManagerCompat.FLAG_MATCH_CACHED);
                                     for (int a = 0, N = list.size(); a < N; a++) {
                                         ShortcutInfoCompat info = list.get(a);
                                         if (id.equals(info.getId())) {

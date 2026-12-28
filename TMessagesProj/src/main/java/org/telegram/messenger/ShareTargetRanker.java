@@ -638,4 +638,22 @@ class ShareTargetRanker extends BaseController {
             this.lastSend = lastSend;
         }
     }
+
+    // The share sheet shows at most this many chats per app.
+    private static final int MAX_FLOATING_SHARE_TARGETS = 3;
+
+    /**
+     * Shortcuts of one app get ranks 0, 1, 2..., and the share sheet takes the lowest ranks across all apps,
+     * so only one chat per app can compete. A shortcut held by a notification and not dynamic always has
+     * rank 0. Dropping the dynamic flag of a held shortcut keeps it, together with its share history.
+     */
+    static java.util.Set<String> getShortcutsToFloat(java.util.List<String> targetIds, java.util.Set<String> cachedIds) {
+        java.util.HashSet<String> result = new java.util.HashSet<>();
+        for (int a = 0; a < Math.min(MAX_FLOATING_SHARE_TARGETS, targetIds.size()); a++) {
+            if (cachedIds.contains(targetIds.get(a))) {
+                result.add(targetIds.get(a));
+            }
+        }
+        return result;
+    }
 }
